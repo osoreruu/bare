@@ -30,7 +30,8 @@ int main() {
 	curl_easy_setopt(curl, CURLOPT_USERAGENT, "BareBrowser/0.1 (contact@example.com)");
 	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
 	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, callback);
-	curl_easy_setopt(curl, CURLOPT_TIMEOUT, 5);
+	// curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 5);
+	curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
 	std::string html;
 	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &html);
 	result = curl_easy_perform(curl);

@@ -4,7 +4,6 @@
 
 std::string normalizer(std::string text) {
 	std::erase(text, '\r');
-	std::erase(text, '\0');
 	std::erase(text, '\t');
 	std::string out;
 	int NewLine = 0;
