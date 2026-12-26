@@ -1,0 +1,11 @@
+#pragma once
+#include <string>
+
+struct Config {
+	std::string path;
+	std::string homepage;
+	std::string download_dir;
+	int history_limit = 500;
+
+	Config();
+};

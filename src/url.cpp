@@ -1,0 +1,166 @@
+#include "url.h"
+#include <algorithm>
+#include <cctype>
+#include <sstream>
+#include <vector>
+
+static std::string trim(const std::string &value) {
+	size_t start = 0;
+	while (start < value.size() && std::isspace(static_cast<unsigned char>(value[start]))) {
+		++start;
+	}
+	size_t end = value.size();
+	while (end > start && std::isspace(static_cast<unsigned char>(value[end - 1]))) {
+		--end;
+	}
+	return value.substr(start, end - start);
+}
+
+static bool has_scheme(const std::string &url) {
+	if (url.empty() || !std::isalpha(static_cast<unsigned char>(url[0]))) {
+		return false;
+	}
+	for (size_t i = 1; i < url.size(); ++i) {
+		unsigned char c = static_cast<unsigned char>(url[i]);
+		if (c == ':') {
+			return true;
+		}
+		if (!std::isalnum(c) && c != '+' && c != '-' && c != '.') {
+			return false;
+		}
+	}
+	return false;
+}
+
+static std::string remove_fragment(const std::string &url) {
+	size_t pos = url.find('#');
+	return pos == std::string::npos ? url : url.substr(0, pos);
+}
+
+static std::string normalize_path(const std::string &path) {
+	bool absolute = !path.empty() && path[0] == '/';
+	std::vector<std::string> parts;
+	std::stringstream stream(path);
+	std::string part;
+	while (std::getline(stream, part, '/')) {
+		if (part.empty() || part == ".") {
+			continue;
+		}
+		if (part == "..") {
+			if (!parts.empty() && parts.back() != "..") {
+				parts.pop_back();
+			} else if (!absolute) {
+				parts.push_back(part);
+			}
+			continue;
+		}
+		parts.push_back(part);
+	}
+	std::string result = absolute ? "/" : "";
+	for (size_t i = 0; i < parts.size(); ++i) {
+		if (i > 0) {
+			result += '/';
+		}
+		result += parts[i];
+	}
+	return result.empty() ? "/" : result;
+}
+
+static bool split_origin(const std::string &url, std::string &origin, std::string &path_and_query) {
+	size_t scheme_end = url.find("://");
+	if (scheme_end == std::string::npos) {
+		return false;
+	}
+	size_t authority_start = scheme_end + 3;
+	size_t slash = url.find('/', authority_start);
+	size_t query = url.find('?', authority_start);
+	size_t end = std::min(slash, query);
+	if (slash == std::string::npos && query != std::string::npos) {
+		end = query;
+	}
+	if (end == std::string::npos) {
+		origin = url;
+		path_and_query = "";
+	} else {
+		origin = url.substr(0, end);
+		path_and_query = url.substr(end);
+	}
+	return true;
+}
+
+std::string normalize_input_url(const std::string &input) {
+	std::string url = trim(input);
+	if (url.empty()) {
+		return url;
+	}
+	if (!has_scheme(url)) {
+		url = "https://" + url;
+	}
+	return url;
+}
+
+void split_fragment(const std::string &url, std::string &without_fragment, std::string &fragment) {
+	size_t pos = url.find('#');
+	if (pos == std::string::npos) {
+		without_fragment = url;
+		fragment.clear();
+		return;
+	}
+	without_fragment = url.substr(0, pos);
+	fragment = url.substr(pos + 1);
+}
+
+std::string resolve_url(const std::string &base, const std::string &href) {
+	std::string target = trim(href);
+	if (target.empty()) {
+		return remove_fragment(base);
+	}
+	if (target[0] == '#') {
+		return remove_fragment(base) + target;
+	}
+	if (has_scheme(target)) {
+		return target;
+	}
+
+	size_t base_scheme = base.find("://");
+	if (base_scheme == std::string::npos) {
+		return target;
+	}
+
+	if (target.rfind("//", 0) == 0) {
+		return base.substr(0, base_scheme + 1) + target;
+	}
+
+	std::string clean_base = remove_fragment(base);
+	std::string origin;
+	std::string base_rest;
+	if (!split_origin(clean_base, origin, base_rest)) {
+		return target;
+	}
+
+	if (target[0] == '/') {
+		return origin + target;
+	}
+
+	size_t query_pos = base_rest.find('?');
+	std::string base_path = query_pos == std::string::npos
+		? base_rest
+		: base_rest.substr(0, query_pos);
+
+	if (target[0] == '?') {
+		return origin + base_path + target;
+	}
+
+	size_t slash = base_path.rfind('/');
+	std::string directory = slash == std::string::npos ? "/" : base_path.substr(0, slash + 1);
+
+	size_t target_query = target.find('?');
+	std::string target_path = target_query == std::string::npos
+		? target
+		: target.substr(0, target_query);
+	std::string target_query_part = target_query == std::string::npos
+		? ""
+		: target.substr(target_query);
+
+	return origin + normalize_path(directory + target_path) + target_query_part;
+}

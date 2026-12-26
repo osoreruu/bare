@@ -2,15 +2,22 @@
 #include <string>
 #include <algorithm>
 
-std::string normalizer(std::string text) {
-	std::erase(text, '\r');
-	std::erase(text, '\t');
-	std::string out;
-	int NewLine = 0;
-	for (char c : text) {
-		if (c == '\n' && ++NewLine > 2) continue;
-		if (c != '\n') NewLine = 0;
-		out += c;
+std::string normalizer(std::string out) {
+	std::erase(out, '\r');
+	std::erase(out, '\t');
+
+	std::string result;
+	result.reserve(out.size());
+	int new_lines = 0;
+
+	for (char c : out) {
+		if (c == '\n' && ++new_lines > 2) {
+			continue;
+		}
+		if (c != '\n') {
+			new_lines = 0;
+		}
+		result.push_back(c);
 	}
-	return out;
+	return result;
 }
