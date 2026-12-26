@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(bare VERSION 0.1.0 LANGUAGES CXX)
+project(bare VERSION 0.1.2 LANGUAGES CXX)
 add_executable(bare 
 	src/main.cpp
 	src/parser.cpp
@@ -11,6 +11,17 @@ add_executable(bare
 	src/download.cpp
 	src/config.cpp
 	src/history.cpp
+	src/http.cpp
+	src/forms.cpp
+	src/parser_helpers.cpp
+	src/parser_controls.cpp
+	src/tui_text.cpp
+	src/tui_layout.cpp
+	src/tui_input.cpp
+	src/tui_dialogs.cpp
+	src/tui_render.cpp
+	src/tui_start.cpp
+	src/tui_show.cpp
 )
 target_compile_features(bare PRIVATE cxx_std_20)
 

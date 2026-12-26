@@ -10,7 +10,8 @@ enum class TuiActionType {
 	Quit,
 	Open,
 	Back,
-	Download
+	Download,
+	Submit
 };
 
 struct TuiAction {
@@ -18,6 +19,10 @@ struct TuiAction {
 	std::string target;
 	bool is_address = false;
 	std::string filename;
+	int form_index = -1;
+	int control_index = -1;
+	std::string body;
+	bool post = false;
 };
 
 class Tui {

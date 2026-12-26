@@ -3,6 +3,7 @@
 #include "download.h"
 #include "entities.h"
 #include "history.h"
+#include "http.h"
 #include "normalizer.h"
 #include "parser.h"
 #include "tui.h"
@@ -13,51 +14,6 @@
 #include <cstring>
 #include <string>
 #include <vector>
-
-struct FetchResult {
-	bool ok = false;
-	std::string html;
-	std::string effective_url;
-	std::string error;
-};
-
-static size_t write_callback(char *ptr, size_t size, size_t nmemb, void *user_data) {
-	size_t total = size * nmemb;
-	auto *buffer = static_cast<std::string *>(user_data);
-	buffer->append(ptr, total);
-	return total;
-}
-
-static FetchResult fetch_url(const std::string &url) {
-	FetchResult result;
-	CURL *curl = curl_easy_init();
-	if (curl == nullptr) {
-		result.error = "failed to initialize curl";
-		return result;
-	}
-
-	curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-	curl_easy_setopt(curl, CURLOPT_USERAGENT, "BareBrowser/0.2 (contact@example.com)");
-	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-	curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
-	curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
-	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_callback);
-	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &result.html);
-
-	CURLcode code = curl_easy_perform(curl);
-	if (code != CURLE_OK) {
-		result.error = curl_easy_strerror(code);
-	} else {
-		result.ok = true;
-		char *effective = nullptr;
-		if (curl_easy_getinfo(curl, CURLINFO_EFFECTIVE_URL, &effective) == CURLE_OK && effective != nullptr) {
-			result.effective_url = effective;
-		}
-	}
-
-	curl_easy_cleanup(curl);
-	return result;
-}
 
 static Document error_document(const std::string &message) {
 	Document doc;
@@ -75,10 +31,10 @@ static std::string ask_url() {
 	return url;
 }
 
-int main(int argc, char **argv) {
-	curl_global_init(CURL_GLOBAL_DEFAULT);
+static int run(int argc, char **argv) {
 	bool interactive = isatty(STDIN_FILENO) && isatty(STDOUT_FILENO);
 	std::string input = argc > 1 ? argv[1] : "";
+	HttpClient client;
 
 	// Обычный вывод для пайпов и неинтерактивного запуска.
 	if (!interactive) {
@@ -86,14 +42,12 @@ int main(int argc, char **argv) {
 			input = ask_url();
 		}
 		if (input.empty()) {
-			curl_global_cleanup();
 			return 1;
 		}
 		std::string initial_url = normalize_input_url(input);
-		FetchResult page = fetch_url(initial_url);
+		FetchResult page = client.get(initial_url);
 		if (!page.ok) {
 			fprintf(stderr, "Error: %s\n", page.error.c_str());
-			curl_global_cleanup();
 			return 1;
 		}
 		std::string out = parser(page.html.data(), page.html.size());
@@ -101,7 +55,6 @@ int main(int argc, char **argv) {
 		out = do_entities(std::move(out));
 		fwrite(out.data(), 1, out.size(), stdout);
 		fflush(stdout);
-		curl_global_cleanup();
 		return 0;
 	}
 
@@ -110,7 +63,6 @@ int main(int argc, char **argv) {
 	if (input.empty()) {
 		input = tui.startScreen(config.homepage);
 		if (input.empty()) {
-			curl_global_cleanup();
 			return 0;
 		}
 	}
@@ -123,12 +75,14 @@ int main(int argc, char **argv) {
 	std::string fragment;
 	Document doc;
 
-	auto load_page = [&](const std::string &target) {
+	auto load_page = [&](const std::string &target, const std::string *post_body = nullptr) {
 		std::string clean_url;
 		std::string new_fragment;
 		split_fragment(target, clean_url, new_fragment);
 
-		FetchResult page = fetch_url(clean_url);
+		FetchResult page = post_body != nullptr
+			? client.post(clean_url, *post_body)
+			: client.get(clean_url);
 		if (!page.ok) {
 			current_url = target;
 			fragment.clear();
@@ -176,6 +130,23 @@ int main(int argc, char **argv) {
 			continue;
 		}
 
+		if (action.type == TuiActionType::Submit) {
+			std::string target = action.target.empty()
+				? current_url
+				: resolve_url(current_url, action.target);
+			back_stack.push_back(current_url);
+			if (action.post) {
+				load_page(target, &action.body);
+			} else {
+				if (!action.body.empty()) {
+					target += target.find('?') == std::string::npos ? '?' : '&';
+					target += action.body;
+				}
+				load_page(target);
+			}
+			continue;
+		}
+
 		if (action.type == TuiActionType::Open) {
 			std::string target;
 			if (action.is_address) {
@@ -190,6 +161,12 @@ int main(int argc, char **argv) {
 		}
 	}
 
-	curl_global_cleanup();
 	return 0;
+}
+
+int main(int argc, char **argv) {
+	curl_global_init(CURL_GLOBAL_DEFAULT);
+	int code = run(argc, argv);
+	curl_global_cleanup();
+	return code;
 }
