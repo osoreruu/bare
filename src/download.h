@@ -8,4 +8,5 @@ struct DownloadResult {
 };
 
 std::string suggested_filename(const std::string &url);
-DownloadResult download_url(const std::string &url, const std::string &destination);
+DownloadResult download_url(const std::string &url, const std::string &destination,
+                            const std::string &http_version = "auto");

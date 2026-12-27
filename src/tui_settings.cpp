@@ -123,15 +123,36 @@ void eraseNextChar(std::string &value, size_t cursor) {
 } // namespace
 
 bool Tui::configScreen(Config &config) {
-	static const char *labels[] = {"Homepage", "Download dir", "History limit"};
+	static const char *labels[] = {"Homepage", "Download dir", "History limit", "HTTP version"};
+	static const std::vector<std::string> versionKeys = {
+		"auto", "0.9", "1.0", "1.1", "2", "3"
+	};
+	static const std::vector<std::string> versionLabels = {
+		"auto (TCP/UDP)",
+		"HTTP/0.9 (TCP)",
+		"HTTP/1.0 (TCP)",
+		"HTTP/1.1 (TCP)",
+		"HTTP/2 (TCP)",
+		"HTTP/3 (UDP/QUIC)"
+	};
+
 	std::vector<std::string> values = {
 		config.homepage,
 		config.download_dir,
-		std::to_string(config.history_limit)
+		std::to_string(config.history_limit),
+		config.http_version
 	};
 	int selected = 0;
 	size_t cursor = values[0].size();
 	std::string error;
+
+	size_t version_index = 0;
+	for (size_t i = 0; i < versionKeys.size(); ++i) {
+		if (versionKeys[i] == config.http_version) {
+			version_index = i;
+			break;
+		}
+	}
 
 	auto saveSettings = [&]() -> bool {
 		std::string limit_text = trimValue(values[2]);
@@ -152,12 +173,17 @@ bool Tui::configScreen(Config &config) {
 		config.homepage = trimValue(values[0]);
 		config.download_dir = trimValue(values[1]);
 		config.history_limit = limit;
+		config.http_version = versionKeys[version_index];
 		if (!config.save()) {
 			error = "Failed to save config file";
 			return false;
 		}
 		return true;
 	};
+
+	const int save_index = 4;
+	const int cancel_index = 5;
+	const int item_count = 6;
 
 	curs_set(0);
 
@@ -166,8 +192,8 @@ bool Tui::configScreen(Config &config) {
 		const int height = LINES;
 		const int width = COLS;
 
-		int panel_w = std::min(width, std::min(72, std::max(30, width - 4)));
-		int panel_h = std::min(height, 10);
+		int panel_w = std::min(width, std::min(74, std::max(32, width - 4)));
+		int panel_h = std::min(height, 11);
 		int px = std::max(0, (width - panel_w) / 2);
 		int py = std::max(0, (height - panel_h) / 2);
 
@@ -231,7 +257,7 @@ bool Tui::configScreen(Config &config) {
 		int cursor_x = 0;
 		int cursor_y = 0;
 
-		for (int i = 0; i < 3; ++i) {
+		for (int i = 0; i < 4; ++i) {
 			int row = py + 2 + i;
 			bool active = selected == i;
 			std::string label = labels[i];
@@ -240,29 +266,34 @@ bool Tui::configScreen(Config &config) {
 			}
 			put(row, label_x, label, label_w, active ? A_BOLD : A_NORMAL, 4);
 
-			int value_cursor_col = 0;
-			std::wstring shown = visibleValue(values[i], inner_w,
-				active ? cursor : values[i].size(), active, value_cursor_col);
 			put(row, box_x, "[", 1, active ? A_BOLD : A_NORMAL,
 			    active ? 3 : 1);
-			if (row >= 0 && row < height && box_x + 1 >= 0 && box_x + 1 < width) {
-				if (has_colors_) {
-					attron(COLOR_PAIR(active ? 3 : 1));
+			if (i < 3) {
+				int value_cursor_col = 0;
+				std::wstring shown = visibleValue(values[i], inner_w,
+					active ? cursor : values[i].size(), active, value_cursor_col);
+				if (row >= 0 && row < height && box_x + 1 >= 0 && box_x + 1 < width) {
+					if (has_colors_) {
+						attron(COLOR_PAIR(active ? 3 : 1));
+					}
+					attron(active ? A_BOLD : A_NORMAL);
+					mvaddnwstr(row, box_x + 1, shown.c_str(), inner_w);
+					attroff(active ? A_BOLD : A_NORMAL);
+					if (has_colors_) {
+						attroff(COLOR_PAIR(active ? 3 : 1));
+					}
 				}
-				attron(active ? A_BOLD : A_NORMAL);
-				mvaddnwstr(row, box_x + 1, shown.c_str(), inner_w);
-				attroff(active ? A_BOLD : A_NORMAL);
-				if (has_colors_) {
-					attroff(COLOR_PAIR(active ? 3 : 1));
+				if (active) {
+					cursor_x = box_x + 1 + value_cursor_col;
+					cursor_y = row;
 				}
+			} else {
+				std::string choice = "< " + versionLabels[version_index] + " >";
+				put(row, box_x + 1, choice, inner_w, active ? A_BOLD : A_NORMAL,
+				    active ? 3 : 1);
 			}
 			put(row, box_x + 1 + inner_w, "]", 1, active ? A_BOLD : A_NORMAL,
 			    active ? 3 : 1);
-
-			if (active) {
-				cursor_x = box_x + 1 + value_cursor_col;
-				cursor_y = row;
-			}
 		}
 
 		const std::string save_label = "[ Save ]";
@@ -270,22 +301,22 @@ bool Tui::configScreen(Config &config) {
 		int button_total = static_cast<int>(save_label.size() + cancel_label.size()) + 3;
 		int save_x = px + std::max(2, (panel_w - button_total) / 2);
 		int cancel_x = save_x + static_cast<int>(save_label.size()) + 3;
-		put(py + 6, save_x, save_label, static_cast<int>(save_label.size()),
-		    selected == 3 ? A_BOLD : A_NORMAL,
-		    selected == 3 ? 3 : 1);
-		put(py + 6, cancel_x, cancel_label, static_cast<int>(cancel_label.size()),
-		    selected == 4 ? A_BOLD : A_NORMAL,
-		    selected == 4 ? 3 : 1);
+		put(py + 7, save_x, save_label, static_cast<int>(save_label.size()),
+		    selected == save_index ? A_BOLD : A_NORMAL,
+		    selected == save_index ? 3 : 1);
+		put(py + 7, cancel_x, cancel_label, static_cast<int>(cancel_label.size()),
+		    selected == cancel_index ? A_BOLD : A_NORMAL,
+		    selected == cancel_index ? 3 : 1);
 
 		const std::string hint1 =
 			"Tab/Up/Down: fields | Enter: save | Esc: cancel";
 		const std::string hint2 =
-			"Left/Right: cursor | Ctrl-U: clear field";
-		put(py + 7, px + 2, hint1, panel_w - 4, A_DIM, 1);
+			"Left/Right: cursor/change | Ctrl-U: clear field";
+		put(py + 8, px + 2, hint1, panel_w - 4, A_DIM, 1);
 		if (!error.empty()) {
-			put(py + 8, px + 2, error, panel_w - 4, A_BOLD, 2);
+			put(py + 9, px + 2, error, panel_w - 4, A_BOLD, 2);
 		} else {
-			put(py + 8, px + 2, hint2, panel_w - 4, A_DIM, 1);
+			put(py + 9, px + 2, hint2, panel_w - 4, A_DIM, 1);
 		}
 
 		if (selected <= 2 && cursor_y >= 0 && cursor_y < height) {
@@ -310,14 +341,14 @@ bool Tui::configScreen(Config &config) {
 			continue;
 		}
 		if (ch == L'\t' || ch == KEY_DOWN) {
-			selected = (selected + 1) % 5;
+			selected = (selected + 1) % item_count;
 			if (selected <= 2) {
 				cursor = values[selected].size();
 			}
 			continue;
 		}
 		if (ch == KEY_BTAB || ch == KEY_UP) {
-			selected = (selected + 4) % 5;
+			selected = (selected + item_count - 1) % item_count;
 			if (selected <= 2) {
 				cursor = values[selected].size();
 			}
@@ -376,12 +407,32 @@ bool Tui::configScreen(Config &config) {
 			continue;
 		}
 
+		if (selected == 3) {
+			const size_t count = versionKeys.size();
+			if (ch == KEY_LEFT) {
+				version_index = (version_index + count - 1) % count;
+				continue;
+			}
+			if (ch == KEY_RIGHT || ch == L' ') {
+				version_index = (version_index + 1) % count;
+				continue;
+			}
+			if (ch == L'\n' || ch == L'\r' || ch == KEY_ENTER) {
+				if (saveSettings()) {
+					curs_set(0);
+					return true;
+				}
+				continue;
+			}
+			continue;
+		}
+
 		if (ch == KEY_LEFT || ch == KEY_RIGHT) {
-			selected = selected == 3 ? 4 : 3;
+			selected = selected == save_index ? cancel_index : save_index;
 			continue;
 		}
 		if (ch == L'\n' || ch == L'\r' || ch == KEY_ENTER) {
-			if (selected == 4) {
+			if (selected == cancel_index) {
 				curs_set(0);
 				return false;
 			}

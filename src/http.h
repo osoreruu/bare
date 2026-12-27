@@ -9,6 +9,9 @@ struct FetchResult {
 	std::string error;
 };
 
+bool valid_http_version(const std::string &version);
+void apply_http_version(CURL *curl, const std::string &version);
+
 class HttpClient {
 public:
 	HttpClient();
@@ -19,9 +22,11 @@ public:
 
 	FetchResult get(const std::string &url);
 	FetchResult post(const std::string &url, const std::string &body);
+	void setVersion(const std::string &version);
 
 private:
 	CURL *curl_ = nullptr;
+	std::string version_ = "auto";
 
 	FetchResult perform(const std::string &url, const std::string *body);
 };

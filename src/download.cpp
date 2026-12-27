@@ -1,4 +1,5 @@
 #include "download.h"
+#include "http.h"
 #include <curl/curl.h>
 #include <cctype>
 #include <cerrno>
@@ -109,7 +110,8 @@ std::string suggested_filename(const std::string &url) {
 	return safe;
 }
 
-DownloadResult download_url(const std::string &url, const std::string &destination) {
+DownloadResult download_url(const std::string &url, const std::string &destination,
+                            const std::string &http_version) {
 	DownloadResult result;
 	if (destination.empty()) {
 		result.error = "empty file name";
@@ -157,6 +159,7 @@ DownloadResult download_url(const std::string &url, const std::string &destinati
 	curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
 	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeToFile);
 	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &context);
+	apply_http_version(curl, http_version);
 
 	CURLcode code = curl_easy_perform(curl);
 	std::fclose(context.file);

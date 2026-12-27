@@ -79,6 +79,11 @@ Config::Config() {
 			} catch (...) {
 				// Некорректное значение оставляем по умолчанию.
 			}
+		} else if (key == "http_version") {
+			if (value == "auto" || value == "0.9" || value == "1.0" ||
+			    value == "1.1" || value == "2" || value == "3") {
+				http_version = value;
+			}
 		}
 	}
 }
@@ -104,7 +109,9 @@ bool Config::save() const {
 	       << "# default directory for downloads (empty = current directory)\n"
 	       << "download_dir=" << download_dir << '\n'
 	       << "# maximum number of saved history entries\n"
-	       << "history_limit=" << history_limit << '\n';
+	       << "history_limit=" << history_limit << '\n'
+	       << "# HTTP version: auto, 0.9, 1.0, 1.1, 2, 3 (HTTP/3 uses UDP/QUIC)\n"
+	       << "http_version=" << http_version << '\n';
 	output.close();
 	if (!output) {
 		std::error_code ignored;

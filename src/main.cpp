@@ -75,6 +75,7 @@ static int run(int argc, char **argv) {
 	Document doc;
 
 	auto load_page = [&](const std::string &target, const std::string *post_body = nullptr) {
+		client.setVersion(config.http_version);
 		std::string clean_url;
 		std::string new_fragment;
 		split_fragment(target, clean_url, new_fragment);
@@ -120,7 +121,7 @@ static int run(int argc, char **argv) {
 			std::string target = action.is_address
 				? action.target
 				: resolve_url(current_url, action.target);
-			DownloadResult download = download_url(target, action.filename);
+			DownloadResult download = download_url(target, action.filename, config.http_version);
 			if (download.ok) {
 				tui.notify("Saved to " + download.path);
 			} else {
