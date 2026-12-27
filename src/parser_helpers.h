@@ -15,6 +15,7 @@ std::string trim(std::string value);
 std::string cleanText(const std::string &value);
 std::string nodeName(lxb_dom_node_t *node);
 std::string nodeText(lxb_dom_node_t *node);
+std::string stripControlChars(std::string_view value);
 int displayWidth(const std::string &value);
 int parseSize(const std::string &value, int fallback);
 

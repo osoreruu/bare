@@ -1,4 +1,5 @@
 #include "history.h"
+#include "file_io.h"
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
@@ -48,18 +49,12 @@ void History::load() {
 }
 
 void History::save() const {
-	std::string temporary = path_ + ".tmp";
-	std::ofstream output(temporary, std::ios::trunc);
+	std::string content;
 	for (const std::string &url : items_) {
-		output << url << '\n';
+		content += url;
+		content.push_back('\n');
 	}
-	output.close();
-	std::error_code error;
-	std::filesystem::rename(temporary, path_, error);
-	if (error) {
-		std::error_code ignored;
-		std::filesystem::remove(temporary, ignored);
-	}
+	write_file_atomic(path_, content);
 }
 
 void History::add(const std::string &url) {

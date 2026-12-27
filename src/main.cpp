@@ -30,6 +30,26 @@ static std::string ask_url() {
 	return url;
 }
 
+static std::string build_get_target(const std::string &url, const std::string &query) {
+	std::string base = url;
+	std::string fragment;
+	size_t hash = base.find('#');
+	if (hash != std::string::npos) {
+		fragment = base.substr(hash);
+		base.resize(hash);
+	}
+	size_t question = base.find('?');
+	if (question != std::string::npos) {
+		base.resize(question);
+	}
+	if (!query.empty()) {
+		base.push_back('?');
+		base += query;
+	}
+	base += fragment;
+	return base;
+}
+
 static int run(int argc, char **argv) {
 	bool interactive = isatty(STDIN_FILENO) && isatty(STDOUT_FILENO);
 	std::string input = argc > 1 ? argv[1] : "";
@@ -138,11 +158,7 @@ static int run(int argc, char **argv) {
 			if (action.post) {
 				load_page(target, &action.body);
 			} else {
-				if (!action.body.empty()) {
-					target += target.find('?') == std::string::npos ? '?' : '&';
-					target += action.body;
-				}
-				load_page(target);
+				load_page(build_get_target(target, action.body));
 			}
 			continue;
 		}

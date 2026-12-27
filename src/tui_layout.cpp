@@ -16,12 +16,26 @@ std::wstring formatControl(const Document &doc, int index) {
 
 	std::wstring result;
 	result.push_back(L'[');
-	const int inner = std::max(0, control.width);
+	int inner = std::max(0, control.width);
+	if (control.type == ControlType::Submit ||
+	    control.type == ControlType::Reset ||
+	    control.type == ControlType::Button) {
+		inner = displayWidth(control.label);
+	}
 	switch (control.type) {
 	case ControlType::Text:
-	case ControlType::Textarea:
 		result += fitText(control.value, inner, false);
 		break;
+	case ControlType::Textarea: {
+		std::string value = control.value;
+		for (char &c : value) {
+			if (c == '\n' || c == '\r' || c == '\t') {
+				c = ' ';
+			}
+		}
+		result += fitText(value, inner, false);
+		break;
+	}
 	case ControlType::Password:
 		result += fitText(control.value, inner, true);
 		break;

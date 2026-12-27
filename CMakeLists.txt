@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(bare VERSION 0.1.4 LANGUAGES CXX)
+project(bare VERSION 0.2.0 LANGUAGES CXX)
 add_executable(bare 
 	src/main.cpp
 	src/parser.cpp
@@ -12,6 +12,7 @@ add_executable(bare
 	src/config.cpp
 	src/history.cpp
 	src/http.cpp
+	src/file_io.cpp
 	src/forms.cpp
 	src/parser_helpers.cpp
 	src/parser_controls.cpp
@@ -37,3 +38,30 @@ target_link_libraries(bare PRIVATE
 	PkgConfig::LEXBOR
 	PkgConfig::NCURSESW
 )
+
+option(BARE_BUILD_TESTS "Build regression tests" OFF)
+if(BARE_BUILD_TESTS)
+	enable_testing()
+	add_executable(bare_regression
+		tests/regression.cpp
+		src/bookmarks.cpp
+		src/config.cpp
+		src/download.cpp
+		src/forms.cpp
+		src/file_io.cpp
+		src/history.cpp
+		src/http.cpp
+		src/parser.cpp
+		src/parser_controls.cpp
+		src/parser_helpers.cpp
+		src/tui_text.cpp
+		src/url.cpp
+	)
+	target_include_directories(bare_regression PRIVATE src)
+	target_compile_features(bare_regression PRIVATE cxx_std_20)
+	target_link_libraries(bare_regression PRIVATE
+		CURL::libcurl
+		PkgConfig::LEXBOR
+	)
+	add_test(NAME bare_regression COMMAND bare_regression)
+endif()

@@ -15,7 +15,7 @@ void Extractor::walkChildren(lxb_dom_node_t *node) {
 		return;
 	}
 	for (lxb_dom_node_t *child = node->first_child; child != nullptr; child = child->next) {
-		walk(child);
+		walk(child, 1);
 	}
 }
 
@@ -95,17 +95,31 @@ void Extractor::text(const char *data, size_t len) {
 	}
 	if (pre) {
 		for (size_t i = 0; i < len; ++i) {
-			char c = data[i];
+			unsigned char c = static_cast<unsigned char>(data[i]);
 			if (c == '\r') {
 				continue;
 			}
 			if (c == '\t') {
 				out.append("    ");
 				line_start = false;
-			} else {
-				out.push_back(c);
-				line_start = c == '\n';
+				continue;
 			}
+			if (c < 0x20 || c == 0x7F) {
+				if (c == '\n') {
+					out.push_back('\n');
+					line_start = true;
+				}
+				continue;
+			}
+			if (c == 0xC2 && i + 1 < len) {
+				unsigned char next = static_cast<unsigned char>(data[i + 1]);
+				if (next >= 0x80 && next <= 0x9F) {
+					++i;
+					continue;
+				}
+			}
+			out.push_back(static_cast<char>(c));
+			line_start = false;
 		}
 		return;
 	}
@@ -116,14 +130,24 @@ void Extractor::text(const char *data, size_t len) {
 			space = true;
 			continue;
 		}
+		if (c < 0x20 || c == 0x7F) {
+			continue;
+		}
+		if (c == 0xC2 && i + 1 < len) {
+			unsigned char next = static_cast<unsigned char>(data[i + 1]);
+			if (next >= 0x80 && next <= 0x9F) {
+				++i;
+				continue;
+			}
+		}
 		flushSpace();
 		out.push_back(static_cast<char>(c));
 		line_start = false;
 	}
 }
 
-void Extractor::walk(lxb_dom_node_t *node) {
-	if (node == nullptr) {
+void Extractor::walk(lxb_dom_node_t *node, int depth) {
+	if (node == nullptr || depth > max_depth) {
 		return;
 	}
 	if (node->type == LXB_DOM_NODE_TYPE_TEXT) {
@@ -135,7 +159,7 @@ void Extractor::walk(lxb_dom_node_t *node) {
 	if (node->type != LXB_DOM_NODE_TYPE_ELEMENT) {
 		return;
 	}
-	visit(node);
+	visit(node, depth);
 }
 
 
@@ -152,7 +176,7 @@ void Extractor::recordAnchors(lxb_dom_node_t *node, const std::string &tag) {
 	}
 }
 
-void Extractor::visit(lxb_dom_node_t *node) {
+void Extractor::visit(lxb_dom_node_t *node, int depth) {
 	size_t name_len = 0;
 	const lxb_char_t *raw_name = lxb_dom_node_name(node, &name_len);
 	if (raw_name == nullptr || name_len == 0) {
@@ -275,7 +299,7 @@ void Extractor::visit(lxb_dom_node_t *node) {
 	}
 
 	for (lxb_dom_node_t *child = node->first_child; child != nullptr; child = child->next) {
-		walk(child);
+		walk(child, depth + 1);
 	}
 
 	if (tag == "form" && !form_stack.empty()) {

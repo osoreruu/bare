@@ -11,6 +11,7 @@ struct FetchResult {
 
 bool valid_http_version(const std::string &version);
 void apply_http_version(CURL *curl, const std::string &version);
+void apply_http_protocols(CURL *curl);
 
 class HttpClient {
 public:

@@ -33,7 +33,11 @@ std::wstring visibleValue(const std::string &value, int width, size_t cursor,
 	for (size_t pos = 0; pos < value.size();) {
 		tui_detail::DecodedChar decoded = tui_detail::decodeUtf8(value, pos);
 		size_t next = std::min(value.size(), pos + decoded.length);
-		chars.push_back({decoded.value, pos, tui_detail::charWidth(decoded.value)});
+		wchar_t display = decoded.value;
+		if (display < 0x20 || (display >= 0x7F && display <= 0x9F)) {
+			display = L' ';
+		}
+		chars.push_back({display, pos, tui_detail::charWidth(display)});
 		pos = next;
 	}
 
@@ -170,14 +174,16 @@ bool Tui::configScreen(Config &config) {
 			return false;
 		}
 
-		config.homepage = trimValue(values[0]);
-		config.download_dir = trimValue(values[1]);
-		config.history_limit = limit;
-		config.http_version = versionKeys[version_index];
-		if (!config.save()) {
+		Config updated = config;
+		updated.homepage = trimValue(values[0]);
+		updated.download_dir = trimValue(values[1]);
+		updated.history_limit = limit;
+		updated.http_version = versionKeys[version_index];
+		if (!updated.save()) {
 			error = "Failed to save config file";
 			return false;
 		}
+		config = updated;
 		return true;
 	};
 
@@ -206,7 +212,9 @@ bool Tui::configScreen(Config &config) {
 				attron(COLOR_PAIR(pair));
 			}
 			attron(attributes);
-			mvaddnstr(y, x, text.c_str(), std::min(max_width, width - x));
+			std::string shown = tui_detail::truncateToWidth(
+				text, std::min(max_width, width - x));
+			mvaddnstr(y, x, shown.c_str(), static_cast<int>(shown.size()));
 			attroff(attributes);
 			if (has_colors_ && pair != 0) {
 				attroff(COLOR_PAIR(pair));
@@ -329,7 +337,8 @@ bool Tui::configScreen(Config &config) {
 
 		wint_t ch = 0;
 		if (get_wch(&ch) == ERR) {
-			continue;
+			curs_set(0);
+			return false;
 		}
 		error.clear();
 

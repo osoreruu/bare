@@ -4,7 +4,18 @@
 #include <algorithm>
 #include <string>
 
-std::string tuiPromptInput(const std::string &label, std::string buffer, bool *cancelled) {
+static std::string maskedValue(const std::string &buffer) {
+	std::string result;
+	for (size_t pos = 0; pos < buffer.size();) {
+		tui_detail::DecodedChar decoded = tui_detail::decodeUtf8(buffer, pos);
+		pos += decoded.length;
+		result.push_back('*');
+	}
+	return result;
+}
+
+std::string tuiPromptInput(const std::string &label, std::string buffer, bool *cancelled,
+                           bool mask) {
 	if (cancelled != nullptr) {
 		*cancelled = false;
 	}
@@ -13,16 +24,25 @@ std::string tuiPromptInput(const std::string &label, std::string buffer, bool *c
 		move(LINES - 1, 0);
 		clrtoeol();
 		attron(A_REVERSE);
-		mvaddstr(LINES - 1, 0, label.c_str());
+		std::string shown_label = tui_detail::truncateToWidth(label, std::max(0, COLS - 1));
+		mvaddnstr(LINES - 1, 0, shown_label.c_str(), static_cast<int>(shown_label.size()));
 		attroff(A_REVERSE);
-		int label_width = static_cast<int>(label.size());
-		mvaddnstr(LINES - 1, label_width, buffer.c_str(), std::max(0, COLS - label_width - 1));
-		move(LINES - 1, std::min(COLS - 1, label_width + static_cast<int>(buffer.size())));
+		int label_width = tui_detail::displayWidth(shown_label);
+		int available = std::max(1, COLS - label_width - 1);
+		int used_width = 0;
+		std::string display = mask ? maskedValue(buffer) : buffer;
+		std::string visible = tui_detail::tailToWidth(display, available, used_width);
+		mvaddnstr(LINES - 1, label_width, visible.c_str(), static_cast<int>(visible.size()));
+		move(LINES - 1, std::min(std::max(0, COLS - 1), label_width + used_width));
 		refresh();
 
 		wint_t ch = 0;
 		if (get_wch(&ch) == ERR) {
-			continue;
+			curs_set(0);
+			if (cancelled != nullptr) {
+				*cancelled = true;
+			}
+			return {};
 		}
 		if (ch == L'\n' || ch == L'\r' || ch == KEY_ENTER) {
 			curs_set(0);

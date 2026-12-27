@@ -41,7 +41,7 @@ std::string Tui::startScreen(const std::string &initial) {
 
 		const std::string subtitle = "terminal web browser";
 		int subtitle_y = logo_y + logo_height + 1;
-		int subtitle_x = std::max(0, (width - static_cast<int>(subtitle.size())) / 2);
+		int subtitle_x = std::max(0, (width - displayWidth(subtitle)) / 2);
 		if (subtitle_y < height - 4) {
 			attron(A_DIM);
 			mvaddnstr(subtitle_y, subtitle_x, subtitle.c_str(), std::max(0, width - subtitle_x));
@@ -49,6 +49,7 @@ std::string Tui::startScreen(const std::string &initial) {
 		}
 
 		const std::string label = "URL > ";
+		const int label_width = displayWidth(label);
 		int field_width = std::min(std::max(20, width - 8), 64);
 		int field_x = std::max(0, (width - field_width) / 2);
 		int field_y = subtitle_y + 2;
@@ -61,22 +62,21 @@ std::string Tui::startScreen(const std::string &initial) {
 		mvaddnstr(field_y, field_x + 1, label.c_str(), std::max(0, field_width - 2));
 		attroff(A_REVERSE);
 
-		int input_width = std::max(1, field_width - static_cast<int>(label.size()) - 2);
-		std::string visible = input;
-		if (static_cast<int>(visible.size()) > input_width) {
-			visible = visible.substr(visible.size() - static_cast<size_t>(input_width));
-		}
-		mvaddnstr(field_y, field_x + 1 + static_cast<int>(label.size()), visible.c_str(), input_width);
-		move(field_y, std::min(width - 1,
-			field_x + 1 + static_cast<int>(label.size()) + static_cast<int>(visible.size())));
+		int input_width = std::max(1, field_width - label_width - 2);
+		int visible_width = 0;
+		std::string visible = tailToWidth(input, input_width, visible_width);
+		mvaddnstr(field_y, field_x + 1 + label_width, visible.c_str(),
+		          static_cast<int>(visible.size()));
 
 		const std::string hint = "Enter - open   |   Esc - quit";
-		int hint_x = std::max(0, (width - static_cast<int>(hint.size())) / 2);
+		int hint_x = std::max(0, (width - displayWidth(hint)) / 2);
 		if (height >= 1) {
 			attron(A_DIM);
 			mvaddnstr(height - 1, hint_x, hint.c_str(), std::max(0, width - hint_x));
 			attroff(A_DIM);
 		}
+		move(field_y, std::clamp(field_x + 1 + label_width + visible_width,
+		                         0, std::max(0, width - 1)));
 		refresh();
 	};
 
@@ -84,7 +84,8 @@ std::string Tui::startScreen(const std::string &initial) {
 		draw();
 		wint_t ch = 0;
 		if (get_wch(&ch) == ERR) {
-			continue;
+			curs_set(0);
+			return {};
 		}
 		if (ch == L'\n' || ch == L'\r' || ch == KEY_ENTER) {
 			if (!input.empty()) {

@@ -95,7 +95,8 @@ void tuiRenderPage(const Document &page, const Layout &layout, int top, int sele
 			         " | Arrows scroll | Tab links/fields | Enter follow/edit | g URL | o settings | "
 			         "d/D download | m bookmark | b bookmarks | h history | Backspace back | q quit";
 		}
-		mvaddnstr(height - 1, 0, status.c_str(), std::max(0, width - 1));
+		std::string shown_status = truncateToWidth(status, std::max(0, width - 1));
+		mvaddnstr(height - 1, 0, shown_status.c_str(), static_cast<int>(shown_status.size()));
 		attroff(A_REVERSE);
 		refresh();
 }

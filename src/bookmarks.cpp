@@ -1,4 +1,5 @@
 #include "bookmarks.h"
+#include "file_io.h"
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
@@ -6,13 +7,13 @@
 #include <string>
 
 static std::string bookmarksPath() {
-	const char *xdg = std::getenv("XDG_CONFIG_HOME");
+	const char *xdg = std::getenv("XDG_STATE_HOME");
 	if (xdg != nullptr && *xdg != '\0') {
 		return std::string(xdg) + "/bare/bookmarks";
 	}
 	const char *home = std::getenv("HOME");
 	if (home != nullptr && *home != '\0') {
-		return std::string(home) + "/.config/bare/bookmarks";
+		return std::string(home) + "/.local/state/bare/bookmarks";
 	}
 	return ".bare_bookmarks";
 }
@@ -45,18 +46,12 @@ void Bookmarks::load() {
 }
 
 void Bookmarks::save() const {
-	std::string temporary = path_ + ".tmp";
-	std::ofstream output(temporary, std::ios::trunc);
+	std::string content;
 	for (const std::string &url : items_) {
-		output << url << '\n';
+		content += url;
+		content.push_back('\n');
 	}
-	output.close();
-	std::error_code error;
-	std::filesystem::rename(temporary, path_, error);
-	if (error) {
-		std::error_code ignored;
-		std::filesystem::remove(temporary, ignored);
-	}
+	write_file_atomic(path_, content);
 }
 
 bool Bookmarks::add(const std::string &url) {

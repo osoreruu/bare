@@ -17,6 +17,20 @@
 
 using namespace tui_detail;
 
+namespace {
+
+TuiAction makeAction(TuiActionType type, std::string target = {},
+                     bool is_address = false, std::string filename = {}) {
+	TuiAction action;
+	action.type = type;
+	action.target = std::move(target);
+	action.is_address = is_address;
+	action.filename = std::move(filename);
+	return action;
+}
+
+} // namespace
+
 TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fragment,
                     Bookmarks &bookmarks, History &history, Config &config) {
 	Document &page = doc;
@@ -195,7 +209,8 @@ TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fr
 		case ControlType::Textarea: {
 			std::string label = control.name.empty() ? "Value: " : control.name + ": ";
 			bool cancelled = false;
-			std::string value = tuiPromptInput(label, control.value, &cancelled);
+			bool mask = control.type == ControlType::Password;
+			std::string value = tuiPromptInput(label, control.value, &cancelled, mask);
 			if (cancelled) {
 				return false;
 			}
@@ -239,7 +254,7 @@ TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fr
 
 		wint_t ch = 0;
 		if (get_wch(&ch) == ERR) {
-			continue;
+			return makeAction(TuiActionType::Quit);
 		}
 		notice.clear();
 
@@ -283,10 +298,10 @@ TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fr
 			continue;
 		}
 		if (ch == KEY_BACKSPACE || ch == 127 || ch == 8) {
-			return {TuiActionType::Back, {}};
+			return makeAction(TuiActionType::Back);
 		}
 		if (ch == L'q' || ch == L'Q') {
-			return {TuiActionType::Quit, {}};
+			return makeAction(TuiActionType::Quit);
 		}
 		if (ch == L'm') {
 			notice = bookmarks.add(url) ? "Bookmark added" : "Already bookmarked";
@@ -303,7 +318,7 @@ TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fr
 				[&](size_t index) { bookmarks.remove(index); },
 				has_colors_);
 			if (!target.empty()) {
-				return {TuiActionType::Open, target, true};
+				return makeAction(TuiActionType::Open, target, true);
 			}
 			continue;
 		}
@@ -318,7 +333,7 @@ TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fr
 				[&](size_t index) { history.remove(index); },
 				has_colors_);
 			if (!target.empty()) {
-				return {TuiActionType::Open, target, true};
+				return makeAction(TuiActionType::Open, target, true);
 			}
 			continue;
 		}
@@ -332,7 +347,7 @@ TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fr
 		if (ch == L'g') {
 			std::string target = tuiPromptInput("Go to URL: ", {});
 			if (!target.empty()) {
-				return {TuiActionType::Open, target, true};
+				return makeAction(TuiActionType::Open, target, true);
 			}
 			continue;
 		}
@@ -358,7 +373,7 @@ TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fr
 			}
 			std::string filename = tuiPromptInput("Download to: ", suggestion);
 			if (!filename.empty()) {
-				return {TuiActionType::Download, target, is_address, filename};
+				return makeAction(TuiActionType::Download, target, is_address, filename);
 			}
 			continue;
 		}
@@ -371,8 +386,7 @@ TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fr
 				if (control_index >= 0 &&
 				    static_cast<size_t>(control_index) < page.controls.size()) {
 					FormControl &control = page.controls[static_cast<size_t>(control_index)];
-					if (control.type == ControlType::Submit ||
-					    control.type == ControlType::Button) {
+					if (control.type == ControlType::Submit) {
 						int form_index = control.form;
 						if (form_index < 0 || static_cast<size_t>(form_index) >= page.forms.size()) {
 							notice = "This button is not attached to a form.";
@@ -387,6 +401,10 @@ TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fr
 						action.form_index = form_index;
 						action.control_index = control_index;
 						return action;
+					}
+					if (control.type == ControlType::Button) {
+						notice = "Button has no action";
+						continue;
 					}
 					activateControl(control_index);
 					reindexSelectable();
@@ -404,7 +422,7 @@ TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fr
 				jumpToAnchor(link.href.substr(1));
 				continue;
 			}
-			return {TuiActionType::Open, link.href};
+			return makeAction(TuiActionType::Open, link.href);
 		}
 	}
 }

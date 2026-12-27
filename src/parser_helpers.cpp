@@ -22,6 +22,27 @@ std::string lower(std::string_view value) {
 	return result;
 }
 
+std::string stripControlChars(std::string_view value) {
+	std::string result;
+	result.reserve(value.size());
+	for (size_t i = 0; i < value.size(); ++i) {
+		unsigned char c = static_cast<unsigned char>(value[i]);
+		if (c < 0x20 || c == 0x7F) {
+			continue;
+		}
+		// C1 control characters (U+0080..U+009F) encoded in UTF-8.
+		if (c == 0xC2 && i + 1 < value.size()) {
+			unsigned char next = static_cast<unsigned char>(value[i + 1]);
+			if (next >= 0x80 && next <= 0x9F) {
+				++i;
+				continue;
+			}
+		}
+		result.push_back(static_cast<char>(c));
+	}
+	return result;
+}
+
 std::string attribute(lxb_dom_node_t *node, const char *name) {
 	size_t len = 0;
 	const lxb_char_t *value = lxb_dom_element_get_attribute(
@@ -32,7 +53,7 @@ std::string attribute(lxb_dom_node_t *node, const char *name) {
 	if (value == nullptr || len == 0) {
 		return {};
 	}
-	return std::string(reinterpret_cast<const char *>(value), len);
+	return stripControlChars(std::string_view(reinterpret_cast<const char *>(value), len));
 }
 
 bool hasAttribute(lxb_dom_node_t *node, const char *name) {
@@ -72,16 +93,28 @@ std::string trim(std::string value) {
 std::string cleanText(const std::string &value) {
 	std::string result;
 	bool pending_space = false;
-	for (unsigned char c : trim(value)) {
+	std::string trimmed = trim(value);
+	for (size_t i = 0; i < trimmed.size(); ++i) {
+		unsigned char c = static_cast<unsigned char>(trimmed[i]);
 		if (std::isspace(c)) {
 			pending_space = true;
-		} else {
-			if (pending_space && !result.empty()) {
-				result.push_back(' ');
-			}
-			pending_space = false;
-			result.push_back(static_cast<char>(c));
+			continue;
 		}
+		if (c < 0x20 || c == 0x7F) {
+			continue;
+		}
+		if (c == 0xC2 && i + 1 < trimmed.size()) {
+			unsigned char next = static_cast<unsigned char>(trimmed[i + 1]);
+			if (next >= 0x80 && next <= 0x9F) {
+				++i;
+				continue;
+			}
+		}
+		if (pending_space && !result.empty()) {
+			result.push_back(' ');
+		}
+		pending_space = false;
+		result.push_back(static_cast<char>(c));
 	}
 	return result;
 }
@@ -115,20 +148,24 @@ int displayWidth(const std::string &value) {
 }
 
 int parseSize(const std::string &value, int fallback) {
-	int result = 0;
-	bool found = false;
-	for (char c : value) {
-		if (c >= '0' && c <= '9') {
-			if (result > 1000000) {
-				return fallback;
-			}
-			result = result * 10 + (c - '0');
-			found = true;
-		} else if (found) {
-			break;
-		}
+	size_t pos = 0;
+	while (pos < value.size() && std::isspace(static_cast<unsigned char>(value[pos]))) {
+		++pos;
 	}
-	return found ? result : fallback;
+	if (pos < value.size() && value[pos] == '+') {
+		++pos;
+	}
+	if (pos >= value.size() || !std::isdigit(static_cast<unsigned char>(value[pos]))) {
+		return fallback;
+	}
+	int result = 0;
+	for (; pos < value.size() && std::isdigit(static_cast<unsigned char>(value[pos])); ++pos) {
+		if (result > 1000000) {
+			return fallback;
+		}
+		result = result * 10 + (value[pos] - '0');
+	}
+	return result > 1000000 ? fallback : result;
 }
 
 

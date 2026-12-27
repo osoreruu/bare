@@ -14,7 +14,10 @@ void Extractor::addControl(FormControl control, const std::string &placeholder) 
 	controls.push_back(std::move(control));
 }
 
-void Extractor::collectOptions(lxb_dom_node_t *node, FormControl &control, bool &found_selected) {
+void Extractor::collectOptions(lxb_dom_node_t *node, FormControl &control, bool &found_selected, int depth) {
+	if (depth > max_depth) {
+		return;
+	}
 	for (lxb_dom_node_t *child = node->first_child; child != nullptr; child = child->next) {
 		if (child->type != LXB_DOM_NODE_TYPE_ELEMENT) {
 			continue;
@@ -33,7 +36,7 @@ void Extractor::collectOptions(lxb_dom_node_t *node, FormControl &control, bool 
 				found_selected = true;
 			}
 		} else if (name == "optgroup") {
-			collectOptions(child, control, found_selected);
+			collectOptions(child, control, found_selected, depth + 1);
 		}
 	}
 }
@@ -111,7 +114,38 @@ void Extractor::handleTextarea(lxb_dom_node_t *node) {
 	control.type = ControlType::Textarea;
 	control.form = currentForm();
 	control.name = attribute(node, "name");
-	control.value = cleanText(nodeText(node));
+	std::string raw = nodeText(node);
+	std::string value;
+	value.reserve(raw.size());
+	for (size_t i = 0; i < raw.size(); ++i) {
+		unsigned char c = static_cast<unsigned char>(raw[i]);
+		if (c == '\r') {
+			if (i + 1 < raw.size() && raw[i + 1] == '\n') {
+				++i;
+			}
+			value.push_back('\n');
+			continue;
+		}
+		if (c == '\n' || c == '\t') {
+			value.push_back(static_cast<char>(c));
+			continue;
+		}
+		if (c < 0x20 || c == 0x7F) {
+			continue;
+		}
+		if (c == 0xC2 && i + 1 < raw.size()) {
+			unsigned char next = static_cast<unsigned char>(raw[i + 1]);
+			if (next >= 0x80 && next <= 0x9F) {
+				++i;
+				continue;
+			}
+		}
+		value.push_back(static_cast<char>(c));
+	}
+	if (!value.empty() && value[0] == '\n') {
+		value.erase(0, 1);
+	}
+	control.value = std::move(value);
 	control.disabled = hasAttribute(node, "disabled");
 	control.width = 30;
 	addControl(std::move(control), "[" + std::string(30, ' ') + "]");
@@ -124,12 +158,15 @@ void Extractor::handleSelect(lxb_dom_node_t *node) {
 	control.name = attribute(node, "name");
 	control.disabled = hasAttribute(node, "disabled");
 	bool found_selected = false;
-	collectOptions(node, control, found_selected);
+	collectOptions(node, control, found_selected, 1);
 	control.width = 20;
 	addControl(std::move(control), "[" + std::string(20, ' ') + "]");
 }
 
-std::string Extractor::descendantAlt(lxb_dom_node_t *node) const {
+std::string Extractor::descendantAlt(lxb_dom_node_t *node, int depth) const {
+	if (depth > max_depth) {
+		return {};
+	}
 	for (lxb_dom_node_t *child = node->first_child; child != nullptr; child = child->next) {
 		if (child->type != LXB_DOM_NODE_TYPE_ELEMENT) {
 			continue;
@@ -144,7 +181,7 @@ std::string Extractor::descendantAlt(lxb_dom_node_t *node) const {
 		if (!value.empty()) {
 			return cleanText(value);
 		}
-		std::string nested = descendantAlt(child);
+		std::string nested = descendantAlt(child, depth + 1);
 		if (!nested.empty()) {
 			return nested;
 		}
@@ -181,7 +218,7 @@ void Extractor::handleButton(lxb_dom_node_t *node) {
 		label = attribute(node, "title");
 	}
 	if (label.empty()) {
-		label = descendantAlt(node);
+		label = descendantAlt(node, 1);
 	}
 	if (label.empty()) {
 		label = type == "reset" ? "Reset" : type == "button" ? "Button" : "Submit";

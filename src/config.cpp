@@ -1,5 +1,5 @@
 #include "config.h"
-#include <algorithm>
+#include "file_io.h"
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
@@ -38,15 +38,17 @@ Config::Config() {
 	std::filesystem::create_directories(directory, error);
 
 	if (!std::filesystem::exists(path, error)) {
-		std::ofstream output(path);
-		output << "# Bare browser configuration\n"
-		       << "# homepage is pre-filled on the start screen\n"
-		       << "homepage=\n"
-		       << "# default directory for downloads (empty = current directory)\n"
-		       << "download_dir=\n"
-		       << "# maximum number of saved history entries\n"
-		       << "history_limit=500\n";
-		output.close();
+		std::string defaults;
+		defaults += "# Bare browser configuration\n";
+		defaults += "# homepage is pre-filled on the start screen\n";
+		defaults += "homepage=\n";
+		defaults += "# default directory for downloads (empty = current directory)\n";
+		defaults += "download_dir=\n";
+		defaults += "# maximum number of saved history entries\n";
+		defaults += "history_limit=500\n";
+		defaults += "# HTTP version: auto, 0.9, 1.0, 1.1, 2, 3 (HTTP/3 uses UDP/QUIC)\n";
+		defaults += "http_version=auto\n";
+		write_file_atomic(path, defaults);
 	}
 
 	std::ifstream input(path);
@@ -72,8 +74,9 @@ Config::Config() {
 			download_dir = value;
 		} else if (key == "history_limit") {
 			try {
-				int limit = std::stoi(value);
-				if (limit > 0) {
+				size_t used = 0;
+				int limit = std::stoi(value, &used);
+				if (used == value.size() && limit > 0) {
 					history_limit = limit;
 				}
 			} catch (...) {
@@ -89,41 +92,15 @@ Config::Config() {
 }
 
 bool Config::save() const {
-	std::error_code error;
-	std::filesystem::path file(path);
-	if (file.has_parent_path()) {
-		std::filesystem::create_directories(file.parent_path(), error);
-		if (error) {
-			return false;
-		}
-	}
-
-	std::string temporary = path + ".tmp";
-	std::ofstream output(temporary, std::ios::trunc);
-	if (!output) {
-		return false;
-	}
-	output << "# Bare browser configuration\n"
-	       << "# homepage is pre-filled on the start screen\n"
-	       << "homepage=" << homepage << '\n'
-	       << "# default directory for downloads (empty = current directory)\n"
-	       << "download_dir=" << download_dir << '\n'
-	       << "# maximum number of saved history entries\n"
-	       << "history_limit=" << history_limit << '\n'
-	       << "# HTTP version: auto, 0.9, 1.0, 1.1, 2, 3 (HTTP/3 uses UDP/QUIC)\n"
-	       << "http_version=" << http_version << '\n';
-	output.close();
-	if (!output) {
-		std::error_code ignored;
-		std::filesystem::remove(temporary, ignored);
-		return false;
-	}
-
-	std::filesystem::rename(temporary, path, error);
-	if (error) {
-		std::error_code ignored;
-		std::filesystem::remove(temporary, ignored);
-		return false;
-	}
-	return true;
+	std::string content;
+	content += "# Bare browser configuration\n";
+	content += "# homepage is pre-filled on the start screen\n";
+	content += "homepage=" + homepage + "\n";
+	content += "# default directory for downloads (empty = current directory)\n";
+	content += "download_dir=" + download_dir + "\n";
+	content += "# maximum number of saved history entries\n";
+	content += "history_limit=" + std::to_string(history_limit) + "\n";
+	content += "# HTTP version: auto, 0.9, 1.0, 1.1, 2, 3 (HTTP/3 uses UDP/QUIC)\n";
+	content += "http_version=" + http_version + "\n";
+	return write_file_atomic(path, content);
 }

@@ -1,4 +1,5 @@
 #include "tui_dialogs.h"
+#include "tui_text.h"
 #include <ncurses.h>
 #include <algorithm>
 #include <string>
@@ -32,7 +33,9 @@ std::string tuiBrowseList(const std::string &title,
 
 		erase();
 		attron(A_REVERSE);
-		mvaddnstr(0, 0, (" " + title + " ").c_str(), std::max(0, width - 1));
+		std::string header = tui_detail::truncateToWidth(
+			" " + title + " ", std::max(0, width - 1));
+		mvaddnstr(0, 0, header.c_str(), static_cast<int>(header.size()));
 		attroff(A_REVERSE);
 
 		for (int row = 0; row < rows; ++row) {
@@ -50,7 +53,9 @@ std::string tuiBrowseList(const std::string &title,
 				attron(COLOR_PAIR(pair));
 			}
 			attron(attributes);
-			mvaddnstr(row + 1, 0, items[static_cast<size_t>(index)].c_str(), std::max(0, width - 1));
+			std::string line = tui_detail::truncateToWidth(
+				items[static_cast<size_t>(index)], std::max(0, width - 1));
+			mvaddnstr(row + 1, 0, line.c_str(), static_cast<int>(line.size()));
 			attroff(attributes);
 			if (hasColors && pair != 0) {
 				attroff(COLOR_PAIR(pair));
@@ -60,13 +65,15 @@ std::string tuiBrowseList(const std::string &title,
 		move(height - 1, 0);
 		clrtoeol();
 		attron(A_REVERSE);
-		mvaddnstr(height - 1, 0, " Enter open | d delete | Esc cancel ", std::max(0, width - 1));
+		std::string hint = tui_detail::truncateToWidth(
+			" Enter open | d delete | Esc cancel ", std::max(0, width - 1));
+		mvaddnstr(height - 1, 0, hint.c_str(), static_cast<int>(hint.size()));
 		attroff(A_REVERSE);
 		refresh();
 
 		wint_t ch = 0;
 		if (get_wch(&ch) == ERR) {
-			continue;
+			return {};
 		}
 		if (ch == 27 || ch == L'q') {
 			return {};

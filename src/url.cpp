@@ -1,8 +1,6 @@
 #include "url.h"
 #include <algorithm>
 #include <cctype>
-#include <sstream>
-#include <vector>
 
 static std::string trim(const std::string &value) {
 	size_t start = 0;
@@ -37,33 +35,47 @@ static std::string remove_fragment(const std::string &url) {
 	return pos == std::string::npos ? url : url.substr(0, pos);
 }
 
-static std::string normalize_path(const std::string &path) {
-	bool absolute = !path.empty() && path[0] == '/';
-	std::vector<std::string> parts;
-	std::stringstream stream(path);
-	std::string part;
-	while (std::getline(stream, part, '/')) {
-		if (part.empty() || part == ".") {
-			continue;
-		}
-		if (part == "..") {
-			if (!parts.empty() && parts.back() != "..") {
-				parts.pop_back();
-			} else if (!absolute) {
-				parts.push_back(part);
+static void dropLastSegment(std::string &output) {
+	size_t slash = output.rfind('/');
+	if (slash == std::string::npos) {
+		output.clear();
+	} else {
+		output.resize(slash);
+	}
+}
+
+static std::string removeDotSegments(const std::string &path) {
+	std::string input = path;
+	std::string output;
+	while (!input.empty()) {
+		if (input.rfind("../", 0) == 0) {
+			input.erase(0, 3);
+		} else if (input.rfind("./", 0) == 0) {
+			input.erase(0, 2);
+		} else if (input.rfind("/./", 0) == 0) {
+			input.replace(0, 3, "/");
+		} else if (input == "/.") {
+			input = "/";
+		} else if (input.rfind("/../", 0) == 0) {
+			input.replace(0, 4, "/");
+			dropLastSegment(output);
+		} else if (input == "/..") {
+			input = "/";
+			dropLastSegment(output);
+		} else if (input == "." || input == "..") {
+			input.clear();
+		} else {
+			size_t next = input.find('/', input[0] == '/' ? 1 : 0);
+			if (next == std::string::npos) {
+				output += input;
+				input.clear();
+			} else {
+				output.append(input, 0, next);
+				input.erase(0, next);
 			}
-			continue;
 		}
-		parts.push_back(part);
 	}
-	std::string result = absolute ? "/" : "";
-	for (size_t i = 0; i < parts.size(); ++i) {
-		if (i > 0) {
-			result += '/';
-		}
-		result += parts[i];
-	}
-	return result.empty() ? "/" : result;
+	return output;
 }
 
 static bool split_origin(const std::string &url, std::string &origin, std::string &path_and_query) {
@@ -168,29 +180,40 @@ std::string resolve_url(const std::string &base, const std::string &href) {
 		return target;
 	}
 
-	if (target[0] == '/') {
-		return origin + target;
+	size_t base_query = base_rest.find('?');
+	std::string base_path = base_query == std::string::npos
+		? base_rest
+		: base_rest.substr(0, base_query);
+
+	std::string fragment;
+	size_t target_hash = target.find('#');
+	std::string target_without_fragment = target;
+	if (target_hash != std::string::npos) {
+		target_without_fragment = target.substr(0, target_hash);
+		fragment = target.substr(target_hash);
 	}
 
-	size_t query_pos = base_rest.find('?');
-	std::string base_path = query_pos == std::string::npos
-		? base_rest
-		: base_rest.substr(0, query_pos);
+	size_t target_query = target_without_fragment.find('?');
+	std::string target_path = target_query == std::string::npos
+		? target_without_fragment
+		: target_without_fragment.substr(0, target_query);
+	std::string target_query_part = target_query == std::string::npos
+		? ""
+		: target_without_fragment.substr(target_query);
 
-	if (target[0] == '?') {
-		return origin + base_path + target;
+	if (target_path.empty()) {
+		return origin + base_path + target_query_part + fragment;
+	}
+	if (target_path[0] == '/') {
+		return origin + removeDotSegments(target_path) + target_query_part + fragment;
 	}
 
 	size_t slash = base_path.rfind('/');
 	std::string directory = slash == std::string::npos ? "/" : base_path.substr(0, slash + 1);
+	std::string resolved = removeDotSegments(directory + target_path);
+	if (resolved.empty()) {
+		resolved = "/";
+	}
 
-	size_t target_query = target.find('?');
-	std::string target_path = target_query == std::string::npos
-		? target
-		: target.substr(0, target_query);
-	std::string target_query_part = target_query == std::string::npos
-		? ""
-		: target.substr(target_query);
-
-	return origin + normalize_path(directory + target_path) + target_query_part;
+	return origin + resolved + target_query_part + fragment;
 }

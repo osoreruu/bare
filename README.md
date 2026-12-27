@@ -40,13 +40,25 @@ pipeline-friendly HTML-to-text converter.
 - **Non-interactive pipeline mode** for scripted HTML-to-text extraction
 - **Modular codebase** split into parser, URL, HTTP, forms, TUI, and storage modules
 
+## Hardening and correctness
+
+- Networking accepts only `http` and `https` for requests and redirects; responses are capped at 32 MiB.
+- Page fetches time out after 30 s (10 s to connect); downloads allow large files but abort after 30 s below 1 byte/sec.
+- Control and ANSI escape bytes are stripped from page text, attributes, form labels, and `textarea`.
+- Parsing recurses only 256 DOM levels deep; `parseSize` rejects malformed values and guards overflow.
+- URL resolution follows RFC dot-segment removal, preserves trailing slashes, and replaces form GET queries.
+- `button type="button"` does not submit a form; password prompts mask input.
+- Downloads use a unique `.part.XXXXXX` temp file, sanitize the suggested name, reject non-HTTP(S) protocols, and rename only after success.
+- Config, history, and bookmarks are written atomically via temp files under the XDG directories.
+- TUI renders UTF-8 by display columns and clips long lines without splitting characters.
+
 ## Project Stats
 
 | Metric | Value |
 | --- | --- |
 | Language | C++20 |
-| Source files | 22 `.cpp` modules + 18 `.h` headers |
-| Code size | ~3,700 lines of source |
+| Source files | 23 `.cpp` modules + 19 `.h` headers (plus `tests/regression.cpp`) |
+| Code size | ~3,800 lines of source |
 | Parser | Lexbor HTML5 |
 | Networking | libcurl with HTTP/2 and HTTP/3 support |
 | Terminal UI | ncursesw with UTF-8 rendering |
@@ -83,6 +95,14 @@ cmake --build build -j
 ```
 
 The resulting binary is `build/bare`.
+
+To build and run the regression tests:
+
+```sh
+cmake -S . -B build -DBARE_BUILD_TESTS=ON
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
 
 For a local test build without installing:
 
@@ -163,6 +183,7 @@ src/
 ├── entities.cpp          HTML entity helper utilities
 ├── http.cpp              libcurl transport and HTTP version selection
 ├── forms.cpp             form encoding and submission bodies
+├── file_io.cpp           atomic temp-file writer for state files
 ├── url.cpp               URL normalization and resolution
 ├── download.cpp          streaming downloads and atomic file writes
 ├── config.cpp            persisted configuration

@@ -37,18 +37,20 @@ private:
 	void inlineRaw(std::string_view text);
 	void gap(int wanted);
 	void text(const char *data, size_t len);
-	void walk(lxb_dom_node_t *node);
+	void walk(lxb_dom_node_t *node, int depth);
+
+	static constexpr int max_depth = 256;
 
 	int currentForm() const;
 	void addControl(FormControl control, const std::string &placeholder);
-	void collectOptions(lxb_dom_node_t *node, FormControl &control, bool &found_selected);
+	void collectOptions(lxb_dom_node_t *node, FormControl &control, bool &found_selected, int depth);
 	void handleInput(lxb_dom_node_t *node);
 	void handleTextarea(lxb_dom_node_t *node);
 	void handleSelect(lxb_dom_node_t *node);
-	std::string descendantAlt(lxb_dom_node_t *node) const;
+	std::string descendantAlt(lxb_dom_node_t *node, int depth) const;
 	void handleButton(lxb_dom_node_t *node);
 	void recordAnchors(lxb_dom_node_t *node, const std::string &tag);
-	void visit(lxb_dom_node_t *node);
+	void visit(lxb_dom_node_t *node, int depth);
 };
 
 } // namespace parser_detail

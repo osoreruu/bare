@@ -7,7 +7,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
 
 namespace {
 
@@ -15,6 +19,9 @@ struct WriteContext {
 	FILE *file = nullptr;
 	bool failed = false;
 };
+
+constexpr long connect_timeout_seconds = 10;
+constexpr long low_speed_time_seconds = 30;
 
 int hexValue(char c) {
 	if (c >= '0' && c <= '9') return c - '0';
@@ -60,7 +67,14 @@ std::string expandHome(const std::string &path) {
 
 size_t writeToFile(char *ptr, size_t size, size_t nmemb, void *user_data) {
 	auto *context = static_cast<WriteContext *>(user_data);
+	if (size != 0 && nmemb > std::numeric_limits<size_t>::max() / size) {
+		context->failed = true;
+		return 0;
+	}
 	size_t total = size * nmemb;
+	if (total == 0) {
+		return 0;
+	}
 	size_t written = std::fwrite(ptr, 1, total, context->file);
 	if (written != total) {
 		context->failed = true;
@@ -133,13 +147,27 @@ DownloadResult download_url(const std::string &url, const std::string &destinati
 		}
 	}
 
-	std::filesystem::path temporary = target;
-	temporary += ".part";
+	std::string temporary_template =
+		(target.parent_path() / (target.filename().string() + ".part.XXXXXX")).string();
+	std::vector<char> temporary_buffer(temporary_template.begin(), temporary_template.end());
+	temporary_buffer.push_back('\0');
+	int fd = ::mkstemp(temporary_buffer.data());
+	if (fd < 0) {
+		result.error = std::strerror(errno);
+		return result;
+	}
+	std::string temporary(temporary_buffer.data());
+	mode_t mask = ::umask(0);
+	::umask(mask);
+	(void)::fchmod(fd, static_cast<mode_t>(0666 & ~mask));
 
 	WriteContext context;
-	context.file = std::fopen(temporary.c_str(), "wb");
+	context.file = ::fdopen(fd, "wb");
 	if (context.file == nullptr) {
-		result.error = std::strerror(errno);
+		int open_error = errno;
+		::close(fd);
+		std::remove(temporary.c_str());
+		result.error = std::strerror(open_error);
 		return result;
 	}
 
@@ -157,12 +185,20 @@ DownloadResult download_url(const std::string &url, const std::string &destinati
 	curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
 	curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
 	curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
+	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, connect_timeout_seconds);
+	curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
+	curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, static_cast<double>(low_speed_time_seconds));
 	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeToFile);
 	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &context);
 	apply_http_version(curl, http_version);
+	apply_http_protocols(curl);
 
 	CURLcode code = curl_easy_perform(curl);
-	std::fclose(context.file);
+	int close_status = std::fclose(context.file);
+	if (close_status != 0) {
+		context.failed = true;
+	}
 	curl_easy_cleanup(curl);
 
 	if (context.failed) {
