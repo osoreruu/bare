@@ -32,10 +32,12 @@ public:
 
 	std::string startScreen(const std::string &initial = "");
 	TuiAction show(Document &doc, const std::string &url, const std::string &fragment,
-	               Bookmarks &bookmarks, History &history, const Config &config);
+	               Bookmarks &bookmarks, History &history, Config &config);
 	void notify(const std::string &message);
 
 private:
+	bool configScreen(Config &config);
+
 	bool has_colors_ = false;
 	std::string notice_;
 };

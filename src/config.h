@@ -8,4 +8,5 @@ struct Config {
 	int history_limit = 500;
 
 	Config();
+	bool save() const;
 };

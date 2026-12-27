@@ -18,7 +18,7 @@
 using namespace tui_detail;
 
 TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fragment,
-                    Bookmarks &bookmarks, History &history, const Config &config) {
+                    Bookmarks &bookmarks, History &history, Config &config) {
 	Document &page = doc;
 	Layout layout = buildLayout(page, COLS);
 	int top = 0;
@@ -319,6 +319,13 @@ TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fr
 				has_colors_);
 			if (!target.empty()) {
 				return {TuiActionType::Open, target, true};
+			}
+			continue;
+		}
+		if (ch == L'o') {
+			if (configScreen(config)) {
+				history.setLimit(static_cast<size_t>(config.history_limit));
+				notice = "Settings saved";
 			}
 			continue;
 		}

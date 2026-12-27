@@ -10,6 +10,7 @@ public:
 	const std::vector<std::string> &items() const;
 	void add(const std::string &url);
 	bool remove(size_t index);
+	void setLimit(size_t limit);
 
 private:
 	std::string path_;

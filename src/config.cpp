@@ -82,3 +82,41 @@ Config::Config() {
 		}
 	}
 }
+
+bool Config::save() const {
+	std::error_code error;
+	std::filesystem::path file(path);
+	if (file.has_parent_path()) {
+		std::filesystem::create_directories(file.parent_path(), error);
+		if (error) {
+			return false;
+		}
+	}
+
+	std::string temporary = path + ".tmp";
+	std::ofstream output(temporary, std::ios::trunc);
+	if (!output) {
+		return false;
+	}
+	output << "# Bare browser configuration\n"
+	       << "# homepage is pre-filled on the start screen\n"
+	       << "homepage=" << homepage << '\n'
+	       << "# default directory for downloads (empty = current directory)\n"
+	       << "download_dir=" << download_dir << '\n'
+	       << "# maximum number of saved history entries\n"
+	       << "history_limit=" << history_limit << '\n';
+	output.close();
+	if (!output) {
+		std::error_code ignored;
+		std::filesystem::remove(temporary, ignored);
+		return false;
+	}
+
+	std::filesystem::rename(temporary, path, error);
+	if (error) {
+		std::error_code ignored;
+		std::filesystem::remove(temporary, ignored);
+		return false;
+	}
+	return true;
+}

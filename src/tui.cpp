@@ -31,6 +31,7 @@ Tui::Tui() {
 		init_pair(1, COLOR_CYAN, -1);
 		init_pair(2, COLOR_MAGENTA, -1);
 		init_pair(3, COLOR_BLACK, COLOR_YELLOW);
+		init_pair(4, COLOR_GREEN, -1);
 		has_colors_ = true;
 	}
 }

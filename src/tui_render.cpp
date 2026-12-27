@@ -92,7 +92,7 @@ void tuiRenderPage(const Document &page, const Layout &layout, int top, int sele
 			status = " " + notice + " | " + url;
 		} else {
 			status = " " + url +
-			         " | Arrows scroll | Tab links/fields | Enter follow/edit | g URL | "
+			         " | Arrows scroll | Tab links/fields | Enter follow/edit | g URL | o settings | "
 			         "d/D download | m bookmark | b bookmarks | h history | Backspace back | q quit";
 		}
 		mvaddnstr(height - 1, 0, status.c_str(), std::max(0, width - 1));

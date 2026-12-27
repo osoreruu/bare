@@ -74,6 +74,14 @@ void History::add(const std::string &url) {
 	save();
 }
 
+void History::setLimit(size_t limit) {
+	limit_ = limit;
+	if (limit_ > 0 && items_.size() > limit_) {
+		items_.resize(limit_);
+		save();
+	}
+}
+
 bool History::remove(size_t index) {
 	if (index >= items_.size()) {
 		return false;
