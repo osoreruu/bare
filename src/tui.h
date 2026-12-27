@@ -31,7 +31,7 @@ public:
 	~Tui();
 
 	std::string startScreen(const std::string &initial = "");
-	TuiAction show(const Document &doc, const std::string &url, const std::string &fragment,
+	TuiAction show(Document &doc, const std::string &url, const std::string &fragment,
 	               Bookmarks &bookmarks, History &history, const Config &config);
 	void notify(const std::string &message);
 

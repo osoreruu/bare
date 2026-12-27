@@ -1,11 +1,25 @@
 #include "tui.h"
 #include <ncurses.h>
 #include <clocale>
+#include <csignal>
+#include <cstdlib>
 #include <string>
+
+namespace {
+
+void restoreTerminal(int signal_number) {
+	endwin();
+	std::_Exit(128 + signal_number);
+}
+
+} // namespace
 
 Tui::Tui() {
 	std::setlocale(LC_ALL, "");
 	initscr();
+	std::signal(SIGINT, restoreTerminal);
+	std::signal(SIGTERM, restoreTerminal);
+	std::signal(SIGHUP, restoreTerminal);
 	cbreak();
 	noecho();
 	keypad(stdscr, TRUE);

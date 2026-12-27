@@ -88,12 +88,42 @@ static bool split_origin(const std::string &url, std::string &origin, std::strin
 	return true;
 }
 
+static bool looks_like_host_port(const std::string &url) {
+	if (url.find("://") != std::string::npos) {
+		return false;
+	}
+	size_t colon = url.find(':');
+	if (colon == std::string::npos || colon == 0) {
+		return false;
+	}
+	for (size_t i = 0; i < colon; ++i) {
+		unsigned char c = static_cast<unsigned char>(url[i]);
+		if (!std::isalnum(c) && c != '.' && c != '-' && c != '_') {
+			return false;
+		}
+	}
+	size_t pos = colon + 1;
+	if (pos >= url.size() || !std::isdigit(static_cast<unsigned char>(url[pos]))) {
+		return false;
+	}
+	while (pos < url.size() && std::isdigit(static_cast<unsigned char>(url[pos]))) {
+		++pos;
+	}
+	return pos == url.size() || url[pos] == '/' || url[pos] == '?' || url[pos] == '#';
+}
+
 std::string normalize_input_url(const std::string &input) {
 	std::string url = trim(input);
 	if (url.empty()) {
 		return url;
 	}
 	if (!has_scheme(url)) {
+		if (url.rfind("//", 0) == 0) {
+			url = "https:" + url;
+		} else {
+			url = "https://" + url;
+		}
+	} else if (looks_like_host_port(url)) {
 		url = "https://" + url;
 	}
 	return url;

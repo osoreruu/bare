@@ -8,7 +8,8 @@ using namespace tui_detail;
 void tuiRenderPage(const Document &page, const Layout &layout, int top, int selected,
                    int link_count, const std::string &notice, const std::string &url,
                    bool hasColors) {
-		const int height = LINES;
+	erase();
+	const int height = LINES;
 		const int width = COLS;
 
 		for (int row = 0; row < height - 1; ++row) {

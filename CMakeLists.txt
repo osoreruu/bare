@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(bare VERSION 0.1.2 LANGUAGES CXX)
+project(bare VERSION 0.1.3 LANGUAGES CXX)
 add_executable(bare 
 	src/main.cpp
 	src/parser.cpp

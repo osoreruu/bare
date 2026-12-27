@@ -45,9 +45,12 @@ std::string tuiPromptInput(const std::string &label, std::string buffer, bool *c
 			}
 			continue;
 		}
+		if (ch >= KEY_MIN && ch <= KEY_MAX) {
+			continue;
+		}
 		if (ch >= 32 && ch < 127) {
 			buffer.push_back(static_cast<char>(ch));
-		} else if (ch > 127 && ch != KEY_RESIZE) {
+		} else if (ch > 127) {
 			buffer += tui_detail::encodeUtf8(static_cast<wchar_t>(ch));
 		}
 	}

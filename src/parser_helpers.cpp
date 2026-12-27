@@ -119,6 +119,9 @@ int parseSize(const std::string &value, int fallback) {
 	bool found = false;
 	for (char c : value) {
 		if (c >= '0' && c <= '9') {
+			if (result > 1000000) {
+				return fallback;
+			}
 			result = result * 10 + (c - '0');
 			found = true;
 		} else if (found) {

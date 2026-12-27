@@ -45,9 +45,17 @@ void Bookmarks::load() {
 }
 
 void Bookmarks::save() const {
-	std::ofstream output(path_, std::ios::trunc);
+	std::string temporary = path_ + ".tmp";
+	std::ofstream output(temporary, std::ios::trunc);
 	for (const std::string &url : items_) {
 		output << url << '\n';
+	}
+	output.close();
+	std::error_code error;
+	std::filesystem::rename(temporary, path_, error);
+	if (error) {
+		std::error_code ignored;
+		std::filesystem::remove(temporary, ignored);
 	}
 }
 

@@ -36,6 +36,14 @@ DecodedChar decodeUtf8(const std::string &text, size_t pos) {
 		}
 		code = (code << 6) | (next & 0x3F);
 	}
+	if (code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) {
+		return {L'?', 1};
+	}
+	if ((extra == 1 && code < 0x80) ||
+	    (extra == 2 && code < 0x800) ||
+	    (extra == 3 && code < 0x10000)) {
+		return {L'?', 1};
+	}
 	return {static_cast<wchar_t>(code), static_cast<size_t>(extra) + 1};
 }
 

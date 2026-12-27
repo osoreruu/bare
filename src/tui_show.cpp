@@ -17,9 +17,9 @@
 
 using namespace tui_detail;
 
-TuiAction Tui::show(const Document &doc, const std::string &url, const std::string &fragment,
+TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fragment,
                     Bookmarks &bookmarks, History &history, const Config &config) {
-	Document page = doc;
+	Document &page = doc;
 	Layout layout = buildLayout(page, COLS);
 	int top = 0;
 	int selected = -1;

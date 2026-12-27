@@ -1,7 +1,6 @@
 #include "bookmarks.h"
 #include "config.h"
 #include "download.h"
-#include "entities.h"
 #include "history.h"
 #include "http.h"
 #include "normalizer.h"
@@ -50,9 +49,9 @@ static int run(int argc, char **argv) {
 			fprintf(stderr, "Error: %s\n", page.error.c_str());
 			return 1;
 		}
+		// Lexbor уже декодирует HTML-сущности на этапе парсинга.
 		std::string out = parser(page.html.data(), page.html.size());
 		out = normalizer(std::move(out));
-		out = do_entities(std::move(out));
 		fwrite(out.data(), 1, out.size(), stdout);
 		fflush(stdout);
 		return 0;
