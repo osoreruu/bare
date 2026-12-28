@@ -2,8 +2,20 @@
 #include <curl/curl.h>
 #include <string>
 
+struct sockaddr;
+
+struct PrivateNetworkGuard {
+	bool allow_private_addresses = false;
+	bool blocked = false;
+};
+
+// Returns true only for globally routable IPv4/IPv6 addresses.
+bool is_public_sockaddr(const struct sockaddr *address);
+void apply_private_network_guard(CURL *curl, PrivateNetworkGuard *guard);
+
 struct FetchResult {
 	bool ok = false;
+	long status_code = 0;
 	std::string html;
 	std::string effective_url;
 	std::string error;
@@ -22,12 +34,21 @@ public:
 	HttpClient &operator=(const HttpClient &) = delete;
 
 	FetchResult get(const std::string &url);
-	FetchResult post(const std::string &url, const std::string &body);
+	FetchResult post(const std::string &url, const std::string &body,
+	                 const std::string &content_type = "application/x-www-form-urlencoded");
 	void setVersion(const std::string &version);
+	void setAllowPrivateAddresses(bool allow);
+	void setTimeouts(long connect_timeout_seconds, long transfer_timeout_seconds);
+	void setMaxResponseBytes(size_t bytes);
 
 private:
 	CURL *curl_ = nullptr;
 	std::string version_ = "auto";
+	long connect_timeout_seconds_ = 10;
+	long transfer_timeout_seconds_ = 30;
+	bool allow_private_addresses_ = false;
+	size_t max_response_bytes_ = size_t{32} * 1024 * 1024;
 
-	FetchResult perform(const std::string &url, const std::string *body);
+	FetchResult perform(const std::string &url, const std::string *body,
+	                    const std::string &content_type);
 };

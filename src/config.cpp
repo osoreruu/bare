@@ -46,6 +46,8 @@ Config::Config() {
 		defaults += "download_dir=\n";
 		defaults += "# maximum number of saved history entries\n";
 		defaults += "history_limit=500\n";
+		defaults += "# record visited pages in history (0 = disabled, incognito-like)\n";
+		defaults += "save_history=1\n";
 		defaults += "# HTTP version: auto, 0.9, 1.0, 1.1, 2, 3 (HTTP/3 uses UDP/QUIC)\n";
 		defaults += "http_version=auto\n";
 		write_file_atomic(path, defaults);
@@ -82,6 +84,16 @@ Config::Config() {
 			} catch (...) {
 				// Некорректное значение оставляем по умолчанию.
 			}
+		} else if (key == "save_history") {
+			std::string lowered = value;
+			for (char &c : lowered) {
+				c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+			}
+			if (lowered == "0" || lowered == "false" || lowered == "off" || lowered == "no") {
+				save_history = false;
+			} else if (lowered == "1" || lowered == "true" || lowered == "on" || lowered == "yes") {
+				save_history = true;
+			}
 		} else if (key == "http_version") {
 			if (value == "auto" || value == "0.9" || value == "1.0" ||
 			    value == "1.1" || value == "2" || value == "3") {
@@ -100,6 +112,8 @@ bool Config::save() const {
 	content += "download_dir=" + download_dir + "\n";
 	content += "# maximum number of saved history entries\n";
 	content += "history_limit=" + std::to_string(history_limit) + "\n";
+	content += "# record visited pages in history (0 = disabled, incognito-like)\n";
+	content += "save_history=" + std::string(save_history ? "1" : "0") + "\n";
 	content += "# HTTP version: auto, 0.9, 1.0, 1.1, 2, 3 (HTTP/3 uses UDP/QUIC)\n";
 	content += "http_version=" + http_version + "\n";
 	return write_file_atomic(path, content);

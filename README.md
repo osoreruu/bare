@@ -28,13 +28,14 @@ pipeline-friendly HTML-to-text converter.
 - **HTML5 parsing** via Lexbor with the complete HTML5 named and numeric entity table
 - **Readable text rendering** for headings, paragraphs, lists, tables, `<pre>` blocks, `<img alt>`, and common block elements
 - **Link navigation** with external and internal `#fragment` anchors
-- **Form support** for GET and POST (`application/x-www-form-urlencoded`), including text fields, passwords, textareas, checkboxes, radio buttons, selects, buttons, hidden and disabled controls
+- **Form support** for GET and POST with `application/x-www-form-urlencoded`, `multipart/form-data`, and `text/plain`; text fields, passwords, textareas, checkboxes, radio buttons, single/multiple selects, buttons, hidden and disabled controls, and external `form="id"` association
 - **Session cookies** handled by a persistent libcurl handle
 - **HTTP protocol selection** in settings: auto, HTTP/0.9, 1.0, 1.1, 2 (TCP), and 3 (UDP/QUIC)
 - **UTF-8 and wide-character TUI** with display-width-aware wrapping and terminal resize handling
 - **Start screen** with logo, URL input, and pre-filled homepage
-- **Persistent bookmarks and history** stored under the XDG directories
-- **In-app settings editor** (`o`) for homepage, download directory, history limit, and HTTP version
+- **Persistent bookmarks and history** stored under the XDG directories, with rollback and error notices on save failure
+- **History toggle** in settings to stop recording visited pages (incognito-like); existing history is left on disk
+- **In-app settings editor** (`o`) for homepage, download directory, history limit, history recording, and HTTP version
 - **File downloads** (`d`/`D`) with streaming `.part` files and atomic rename
 - **Atomic state writes** for config, bookmarks, and history via temporary files
 - **Non-interactive pipeline mode** for scripted HTML-to-text extraction
@@ -43,13 +44,15 @@ pipeline-friendly HTML-to-text converter.
 ## Hardening and correctness
 
 - Networking accepts only `http` and `https` for requests and redirects; responses are capped at 32 MiB.
-- Page fetches time out after 30 s (10 s to connect); downloads allow large files but abort after 30 s below 1 byte/sec.
+- HTTP requests treat any final non-2xx status (for example 404 or 500) as an error, including after redirects; downloads also report HTTP status failures.
+- SSRF protection rejects non-global destination addresses (loopback, private, link-local/metadata, CGNAT, multicast, IPv4-mapped, and similar IPv6 ranges) before a socket is opened, for page loads, redirects, and downloads. Local/private addresses are blocked by default.
+- Page fetches time out after 30 s total (10 s to connect); downloads allow large files but abort after 30 s below 1 byte/sec.
 - Control and ANSI escape bytes are stripped from page text, attributes, form labels, and `textarea`.
 - Parsing recurses only 256 DOM levels deep; `parseSize` rejects malformed values and guards overflow.
 - URL resolution follows RFC dot-segment removal, preserves trailing slashes, and replaces form GET queries.
 - `button type="button"` does not submit a form; password prompts mask input.
 - Downloads use a unique `.part.XXXXXX` temp file, sanitize the suggested name, reject non-HTTP(S) protocols, and rename only after success.
-- Config, history, and bookmarks are written atomically via temp files under the XDG directories.
+- Config, history, and bookmarks are written atomically via temp files under the XDG directories; failed bookmark/history saves roll back in-memory changes and surface an error notice.
 - TUI renders UTF-8 by display columns and clips long lines without splitting characters.
 
 ## Project Stats
@@ -103,6 +106,8 @@ cmake -S . -B build -DBARE_BUILD_TESTS=ON
 cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
+
+The regression test suite spins up local loopback servers to verify HTTP status handling, SSRF blocking, timeouts, response-size limits, POST headers/bodies, download cleanup, plus parser/form/URL/persistence coverage.
 
 For a local test build without installing:
 
@@ -160,6 +165,9 @@ Open the settings screen with `o`:
 - **Download dir** — default directory for downloads
 - **History limit** — maximum number of saved history entries
 - **HTTP version** — `auto`, `0.9`, `1.0`, `1.1`, `2`, or `3`
+- **Save history** — checkbox to enable/disable history recording (`save_history=1`/`0`); turn off for incognito-like browsing without adding new entries
+
+When saving settings changes history options and the history file cannot be written, the config is still saved and the page shows a notice that history was not saved.
 
 Settings are stored at:
 

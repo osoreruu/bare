@@ -41,8 +41,22 @@ std::wstring formatControl(const Document &doc, int index) {
 		break;
 	case ControlType::Select: {
 		std::string label;
-		if (control.selected >= 0 &&
-		    static_cast<size_t>(control.selected) < control.option_labels.size()) {
+		if (control.multiple) {
+			for (int selected : control.selected_indices) {
+				if (selected < 0 ||
+				    static_cast<size_t>(selected) >= control.option_labels.size()) {
+					continue;
+				}
+				if (!label.empty()) {
+					label += ", ";
+				}
+				label += control.option_labels[static_cast<size_t>(selected)];
+			}
+			if (label.empty()) {
+				label = "(none)";
+			}
+		} else if (control.selected >= 0 &&
+		           static_cast<size_t>(control.selected) < control.option_labels.size()) {
 			label = control.option_labels[static_cast<size_t>(control.selected)];
 		}
 		result += fitText(label, inner, false);

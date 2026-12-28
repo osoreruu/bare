@@ -22,6 +22,7 @@ struct TuiAction {
 	int form_index = -1;
 	int control_index = -1;
 	std::string body;
+	std::string content_type;
 	bool post = false;
 };
 

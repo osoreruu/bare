@@ -127,7 +127,9 @@ void eraseNextChar(std::string &value, size_t cursor) {
 } // namespace
 
 bool Tui::configScreen(Config &config) {
-	static const char *labels[] = {"Homepage", "Download dir", "History limit", "HTTP version"};
+	static const char *labels[] = {
+		"Homepage", "Download dir", "History limit", "HTTP version", "Save history"
+	};
 	static const std::vector<std::string> versionKeys = {
 		"auto", "0.9", "1.0", "1.1", "2", "3"
 	};
@@ -148,6 +150,7 @@ bool Tui::configScreen(Config &config) {
 	};
 	int selected = 0;
 	size_t cursor = values[0].size();
+	bool save_history = config.save_history;
 	std::string error;
 
 	size_t version_index = 0;
@@ -178,6 +181,7 @@ bool Tui::configScreen(Config &config) {
 		updated.homepage = trimValue(values[0]);
 		updated.download_dir = trimValue(values[1]);
 		updated.history_limit = limit;
+		updated.save_history = save_history;
 		updated.http_version = versionKeys[version_index];
 		if (!updated.save()) {
 			error = "Failed to save config file";
@@ -187,9 +191,9 @@ bool Tui::configScreen(Config &config) {
 		return true;
 	};
 
-	const int save_index = 4;
-	const int cancel_index = 5;
-	const int item_count = 6;
+	const int save_index = 5;
+	const int cancel_index = 6;
+	const int item_count = 7;
 
 	curs_set(0);
 
@@ -199,7 +203,7 @@ bool Tui::configScreen(Config &config) {
 		const int width = COLS;
 
 		int panel_w = std::min(width, std::min(74, std::max(32, width - 4)));
-		int panel_h = std::min(height, 11);
+		int panel_h = std::min(height, 12);
 		int px = std::max(0, (width - panel_w) / 2);
 		int py = std::max(0, (height - panel_h) / 2);
 
@@ -265,7 +269,7 @@ bool Tui::configScreen(Config &config) {
 		int cursor_x = 0;
 		int cursor_y = 0;
 
-		for (int i = 0; i < 4; ++i) {
+		for (int i = 0; i < 5; ++i) {
 			int row = py + 2 + i;
 			bool active = selected == i;
 			std::string label = labels[i];
@@ -273,6 +277,14 @@ bool Tui::configScreen(Config &config) {
 				label.append(static_cast<size_t>(label_w - static_cast<int>(label.size())), ' ');
 			}
 			put(row, label_x, label, label_w, active ? A_BOLD : A_NORMAL, 4);
+
+			if (i == 4) {
+				std::string toggle = std::string(save_history ? "[x] " : "[ ] ") +
+					(save_history ? "enabled" : "disabled");
+				put(row, box_x, toggle, inner_w + 2, active ? A_BOLD : A_NORMAL,
+				    active ? 3 : 1);
+				continue;
+			}
 
 			put(row, box_x, "[", 1, active ? A_BOLD : A_NORMAL,
 			    active ? 3 : 1);
@@ -309,22 +321,22 @@ bool Tui::configScreen(Config &config) {
 		int button_total = static_cast<int>(save_label.size() + cancel_label.size()) + 3;
 		int save_x = px + std::max(2, (panel_w - button_total) / 2);
 		int cancel_x = save_x + static_cast<int>(save_label.size()) + 3;
-		put(py + 7, save_x, save_label, static_cast<int>(save_label.size()),
+		put(py + 8, save_x, save_label, static_cast<int>(save_label.size()),
 		    selected == save_index ? A_BOLD : A_NORMAL,
 		    selected == save_index ? 3 : 1);
-		put(py + 7, cancel_x, cancel_label, static_cast<int>(cancel_label.size()),
+		put(py + 8, cancel_x, cancel_label, static_cast<int>(cancel_label.size()),
 		    selected == cancel_index ? A_BOLD : A_NORMAL,
 		    selected == cancel_index ? 3 : 1);
 
 		const std::string hint1 =
 			"Tab/Up/Down: fields | Enter: save | Esc: cancel";
 		const std::string hint2 =
-			"Left/Right: cursor/change | Ctrl-U: clear field";
-		put(py + 8, px + 2, hint1, panel_w - 4, A_DIM, 1);
+			"Left/Right: cursor/change | Space: toggle | Ctrl-U: clear field";
+		put(py + 9, px + 2, hint1, panel_w - 4, A_DIM, 1);
 		if (!error.empty()) {
-			put(py + 9, px + 2, error, panel_w - 4, A_BOLD, 2);
+			put(py + 10, px + 2, error, panel_w - 4, A_BOLD, 2);
 		} else {
-			put(py + 9, px + 2, hint2, panel_w - 4, A_DIM, 1);
+			put(py + 10, px + 2, hint2, panel_w - 4, A_DIM, 1);
 		}
 
 		if (selected <= 2 && cursor_y >= 0 && cursor_y < height) {
@@ -424,6 +436,21 @@ bool Tui::configScreen(Config &config) {
 			}
 			if (ch == KEY_RIGHT || ch == L' ') {
 				version_index = (version_index + 1) % count;
+				continue;
+			}
+			if (ch == L'\n' || ch == L'\r' || ch == KEY_ENTER) {
+				if (saveSettings()) {
+					curs_set(0);
+					return true;
+				}
+				continue;
+			}
+			continue;
+		}
+
+		if (selected == 4) {
+			if (ch == KEY_LEFT || ch == KEY_RIGHT || ch == L' ') {
+				save_history = !save_history;
 				continue;
 			}
 			if (ch == L'\n' || ch == L'\r' || ch == KEY_ENTER) {

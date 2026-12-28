@@ -4,6 +4,7 @@
 #include <lexbor/dom/interfaces/node.h>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace parser_detail {
@@ -11,6 +12,7 @@ namespace parser_detail {
 class Extractor {
 public:
 	explicit Extractor(Document &document);
+	void collectForms(lxb_dom_node_t *node, int depth);
 	void walkChildren(lxb_dom_node_t *node);
 	void finish();
 
@@ -30,6 +32,8 @@ private:
 	std::vector<int> table_cells;
 	std::vector<size_t> open_links;
 	std::vector<int> form_stack;
+	std::unordered_map<lxb_dom_node_t *, int> form_nodes;
+	std::unordered_map<std::string, int> form_ids;
 
 	void trimTrailingSpaces();
 	void flushSpace();
@@ -42,6 +46,7 @@ private:
 	static constexpr int max_depth = 256;
 
 	int currentForm() const;
+	int controlForm(lxb_dom_node_t *node) const;
 	void addControl(FormControl control, const std::string &placeholder);
 	void collectOptions(lxb_dom_node_t *node, FormControl &control, bool &found_selected, int depth);
 	void handleInput(lxb_dom_node_t *node);

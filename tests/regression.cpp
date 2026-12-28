@@ -10,15 +10,28 @@
 #include "parser_helpers.h"
 #include "tui_text.h"
 #include "url.h"
+#include <algorithm>
+#include <arpa/inet.h>
+#include <atomic>
 #include <cassert>
+#include <cctype>
+#include <cerrno>
+#include <chrono>
 #include <clocale>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
+#include <netinet/in.h>
+#include <poll.h>
 #include <string>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
+#include <vector>
 
 namespace {
 
@@ -87,6 +100,86 @@ void testParserAndForms() {
 		Document d = parse(html);
 		assert(d.text.find("before") != std::string::npos);
 		assert(d.text.find("after") != std::string::npos);
+	}
+}
+
+void testFormsAdvanced() {
+	{
+		Document d = parse(
+			"<form id=outer action=/a method=post enctype=multipart/form-data>"
+			"<input name=in value=one>"
+			"<select name=s multiple>"
+			"<option value=a selected>A"
+			"<option value=b>B"
+			"<option value=c selected>C"
+			"</select>"
+			"</form>"
+			"<input name=out value=two form=outer>"
+			"<input name=orphan value=three form=missing>"
+			"<form id=late action=/late method=post>"
+			"<textarea name=t>x</textarea>"
+			"</form>"
+			"<button form=late name=go value=yes>Go</button>");
+		assert(d.forms.size() == 2);
+		assert(d.controls.size() == 6);
+		assert(d.controls[1].type == ControlType::Select);
+		assert(d.controls[1].multiple);
+		assert(d.controls[1].selected_indices.size() == 2);
+		assert(d.controls[1].selected_indices[0] == 0);
+		assert(d.controls[1].selected_indices[1] == 2);
+		assert(d.controls[2].form == 0);
+		assert(d.controls[3].form == -1);
+		assert(d.controls[4].form == 1);
+		assert(d.controls[5].form == 1);
+
+		FormSubmission multipart = build_form_submission(d, 0, -1);
+		assert(multipart.content_type.rfind("multipart/form-data; boundary=", 0) == 0);
+		std::string boundary = multipart.content_type.substr(
+			std::string("multipart/form-data; boundary=").size());
+		assert(!boundary.empty());
+		assert(multipart.body.find("--" + boundary + "\r\n") == 0);
+		assert(multipart.body.find("Content-Disposition: form-data; name=\"in\"\r\n\r\none\r\n") != std::string::npos);
+		assert(multipart.body.find("Content-Disposition: form-data; name=\"s\"\r\n\r\na\r\n") != std::string::npos);
+		assert(multipart.body.find("Content-Disposition: form-data; name=\"s\"\r\n\r\nc\r\n") != std::string::npos);
+		assert(multipart.body.find("name=\"out\"\r\n\r\ntwo\r\n") != std::string::npos);
+		assert(multipart.body.find("orphan") == std::string::npos);
+		assert(multipart.body.find("--" + boundary + "--\r\n") != std::string::npos);
+
+		FormSubmission late = build_form_submission(d, 1, 5);
+		assert(late.content_type == "application/x-www-form-urlencoded");
+		assert(late.body == "t=x&go=yes");
+	}
+	{
+		Document d = parse("<input name=early form=late value=e>"
+		                   "<form id=late action=/x method=post>"
+		                   "<input name=in value=i></form>");
+		assert(d.controls.size() == 2);
+		assert(d.controls[0].form == 0);
+		assert(d.controls[1].form == 0);
+		assert(build_form_data(d, 0, -1) == "early=e&in=i");
+	}
+	{
+		Document d = parse("<form action=/a><input name=inside>"
+		                   "<input name=ext form=missing></form>");
+		assert(d.controls.size() == 2);
+		assert(d.controls[0].form == 0);
+		assert(d.controls[1].form == -1);
+		assert(build_form_data(d, 0, -1) == "inside=");
+	}
+	{
+		Document d = parse("<form action=/search method=get enctype=multipart/form-data>"
+		                   "<input name=q value='a b'></form>");
+		FormSubmission result = build_form_submission(d, 0, -1);
+		assert(result.content_type == "application/x-www-form-urlencoded");
+		assert(result.body == "q=a%20b");
+	}
+	{
+		Document d = parse("<form action=/u method=post enctype=multipart/form-data>"
+		                   "<input name='a\"b' value=v>"
+		                   "<textarea name=t>line1\nline2</textarea></form>");
+		FormSubmission result = build_form_submission(d, 0, -1);
+		assert(result.body.find("name=\"a%22b\"") != std::string::npos);
+		assert(result.body.find("line1\nline2") != std::string::npos);
 	}
 }
 
@@ -188,6 +281,409 @@ void testDownload() {
 	std::filesystem::remove_all(dir, ec);
 }
 
+class MiniHttpServer {
+public:
+	MiniHttpServer() {
+		listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+		assert(listen_fd_ >= 0);
+		int reuse = 1;
+		::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+		struct sockaddr_in address{};
+		address.sin_family = AF_INET;
+		address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		address.sin_port = 0;
+		assert(::bind(listen_fd_, reinterpret_cast<struct sockaddr *>(&address),
+		              sizeof(address)) == 0);
+		assert(::listen(listen_fd_, 8) == 0);
+		socklen_t length = sizeof(address);
+		assert(::getsockname(listen_fd_, reinterpret_cast<struct sockaddr *>(&address),
+		                     &length) == 0);
+		port_ = ntohs(address.sin_port);
+		thread_ = std::thread([this]() { run(); });
+	}
+
+	~MiniHttpServer() {
+		stop_.store(true);
+		if (thread_.joinable()) {
+			thread_.join();
+		}
+		if (listen_fd_ >= 0) {
+			::close(listen_fd_);
+		}
+	}
+
+	std::string baseUrl() const {
+		return "http://127.0.0.1:" + std::to_string(port_);
+	}
+
+	int acceptedCount() const {
+		return accepted_.load();
+	}
+
+	std::string lastHeaders() {
+		std::lock_guard<std::mutex> lock(mutex_);
+		return last_headers_;
+	}
+
+	std::string lastBody() {
+		std::lock_guard<std::mutex> lock(mutex_);
+		return last_body_;
+	}
+
+private:
+	int listen_fd_ = -1;
+	int port_ = 0;
+	std::atomic<bool> stop_{false};
+	std::atomic<int> accepted_{0};
+	std::thread thread_;
+	std::mutex mutex_;
+	std::string last_headers_;
+	std::string last_body_;
+
+	bool sendAll(int fd, const char *data, size_t size) {
+		size_t offset = 0;
+		while (offset < size && !stop_.load()) {
+			ssize_t written = ::send(fd, data + offset, size - offset, MSG_NOSIGNAL);
+			if (written < 0) {
+				if (errno == EINTR) {
+					continue;
+				}
+				return false;
+			}
+			if (written == 0) {
+				return false;
+			}
+			offset += static_cast<size_t>(written);
+		}
+		return offset == size && !stop_.load();
+	}
+
+	bool readRequest(int fd, std::string &headers, std::string &body) {
+		std::string data;
+		auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+		while (data.find("\r\n\r\n") == std::string::npos) {
+			if (stop_.load() || std::chrono::steady_clock::now() >= deadline) {
+				return false;
+			}
+			struct pollfd pfd{fd, POLLIN, 0};
+			int ready = ::poll(&pfd, 1, 50);
+			if (ready <= 0) {
+				continue;
+			}
+			char buffer[4096];
+			ssize_t count = ::recv(fd, buffer, sizeof(buffer), 0);
+			if (count <= 0) {
+				return false;
+			}
+			data.append(buffer, static_cast<size_t>(count));
+			if (data.size() > 1024 * 1024) {
+				return false;
+			}
+		}
+		size_t header_end = data.find("\r\n\r\n");
+		headers = data.substr(0, header_end);
+		body = data.substr(header_end + 4);
+
+		std::string lowered = headers;
+		for (char &c : lowered) {
+			c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+		}
+		size_t content_length = 0;
+		size_t position = lowered.find("\r\ncontent-length:");
+		if (position != std::string::npos) {
+			position += std::strlen("\r\ncontent-length:");
+			while (position < lowered.size() && lowered[position] == ' ') {
+				++position;
+			}
+			while (position < lowered.size() && lowered[position] >= '0' &&
+			       lowered[position] <= '9') {
+				content_length = content_length * 10 +
+					static_cast<size_t>(lowered[position] - '0');
+				++position;
+			}
+		}
+		while (body.size() < content_length) {
+			if (stop_.load() || std::chrono::steady_clock::now() >= deadline) {
+				return false;
+			}
+			struct pollfd pfd{fd, POLLIN, 0};
+			int ready = ::poll(&pfd, 1, 50);
+			if (ready <= 0) {
+				continue;
+			}
+			char buffer[4096];
+			ssize_t count = ::recv(fd, buffer, sizeof(buffer), 0);
+			if (count <= 0) {
+				return false;
+			}
+			body.append(buffer, static_cast<size_t>(count));
+		}
+		if (body.size() > content_length) {
+			body.resize(content_length);
+		}
+		return true;
+	}
+
+	bool sendResponse(int fd, int status, const char *reason, const std::string &body,
+	                  const std::string &extra_headers = {}) {
+		std::string response = "HTTP/1.1 " + std::to_string(status) + " " + reason + "\r\n";
+		response += "Content-Length: " + std::to_string(body.size()) + "\r\n";
+		response += "Connection: close\r\n";
+		response += extra_headers;
+		response += "\r\n";
+		response += body;
+		return sendAll(fd, response.data(), response.size());
+	}
+
+	void handle(int fd) {
+		struct timeval timeout{2, 0};
+		::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+		std::string headers;
+		std::string body;
+		if (!readRequest(fd, headers, body)) {
+			return;
+		}
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			last_headers_ = headers;
+			last_body_ = body;
+		}
+
+		std::string path = "/";
+		size_t line_end = headers.find("\r\n");
+		std::string request_line = headers.substr(0, line_end);
+		size_t first_space = request_line.find(' ');
+		if (first_space != std::string::npos) {
+			size_t second_space = request_line.find(' ', first_space + 1);
+			if (second_space != std::string::npos) {
+				path = request_line.substr(first_space + 1, second_space - first_space - 1);
+			}
+		}
+
+		if (path == "/404") {
+			sendResponse(fd, 404, "Not Found", "missing");
+		} else if (path == "/500") {
+			sendResponse(fd, 500, "Internal Server Error", "boom");
+		} else if (path == "/redirect") {
+			sendResponse(fd, 302, "Found", "", "Location: /ok\r\n");
+		} else if (path == "/hang") {
+			while (!stop_.load()) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(20));
+			}
+		} else if (headers.rfind("POST ", 0) == 0) {
+			sendResponse(fd, 200, "OK", "posted");
+		} else {
+			sendResponse(fd, 200, "OK", "hello");
+		}
+	}
+
+	void run() {
+		while (!stop_.load()) {
+			struct pollfd pfd{listen_fd_, POLLIN, 0};
+			int ready = ::poll(&pfd, 1, 50);
+			if (ready <= 0) {
+				continue;
+			}
+			int client = ::accept(listen_fd_, nullptr, nullptr);
+			if (client < 0) {
+				continue;
+			}
+			++accepted_;
+			handle(client);
+			::close(client);
+		}
+	}
+};
+
+bool publicIPv4(const char *text) {
+	struct sockaddr_in address{};
+	address.sin_family = AF_INET;
+	assert(::inet_pton(AF_INET, text, &address.sin_addr) == 1);
+	return is_public_sockaddr(reinterpret_cast<const struct sockaddr *>(&address));
+}
+
+bool publicIPv6(const char *text) {
+	struct sockaddr_in6 address{};
+	address.sin6_family = AF_INET6;
+	assert(::inet_pton(AF_INET6, text, &address.sin6_addr) == 1);
+	return is_public_sockaddr(reinterpret_cast<const struct sockaddr *>(&address));
+}
+
+void testSsrfAddressPolicy() {
+	assert(!publicIPv4("0.0.0.0"));
+	assert(!publicIPv4("10.0.0.1"));
+	assert(!publicIPv4("100.64.0.1"));
+	assert(!publicIPv4("127.0.0.1"));
+	assert(!publicIPv4("169.254.169.254"));
+	assert(!publicIPv4("172.16.0.1"));
+	assert(!publicIPv4("192.168.1.1"));
+	assert(!publicIPv4("224.0.0.1"));
+	assert(!publicIPv4("255.255.255.255"));
+	assert(publicIPv4("1.1.1.1"));
+	assert(publicIPv4("8.8.8.8"));
+	assert(publicIPv4("172.32.0.1"));
+	assert(!publicIPv6("::"));
+	assert(!publicIPv6("::1"));
+	assert(!publicIPv6("::ffff:127.0.0.1"));
+	assert(!publicIPv6("::ffff:10.0.0.1"));
+	assert(!publicIPv6("fc00::1"));
+	assert(!publicIPv6("fe80::1"));
+	assert(!publicIPv6("ff02::1"));
+	assert(!publicIPv6("2001:db8::1"));
+	assert(!publicIPv6("3fff::1"));
+	assert(!publicIPv6("2001:10::1"));
+	assert(!publicIPv6("2001:2f::1"));
+	assert(!publicIPv6("::8.8.8.8"));
+	assert(!publicIPv6("64:ff9b::7f00:1"));
+	assert(publicIPv6("::ffff:8.8.8.8"));
+	assert(publicIPv6("2001:4860:4860::8888"));
+	assert(publicIPv6("2606:4700:4700::1111"));
+	assert(!publicIPv6("4000::1"));
+}
+
+void testHttpAndSecurity() {
+	testSsrfAddressPolicy();
+	{
+		MiniHttpServer server;
+		HttpClient blocked;
+		FetchResult result = blocked.get(server.baseUrl() + "/ok");
+		assert(!result.ok);
+		assert(result.error.find("blocked") != std::string::npos);
+		assert(server.acceptedCount() == 0);
+
+		HttpClient client;
+		client.setAllowPrivateAddresses(true);
+		client.setTimeouts(2, 2);
+
+		FetchResult ok = client.get(server.baseUrl() + "/ok");
+		assert(ok.ok);
+		assert(ok.status_code == 200);
+		assert(ok.html == "hello");
+
+		client.setMaxResponseBytes(4);
+		FetchResult too_large = client.get(server.baseUrl() + "/ok");
+		assert(!too_large.ok);
+		assert(too_large.error == "response too large");
+		client.setMaxResponseBytes(5);
+		FetchResult exact_size = client.get(server.baseUrl() + "/ok");
+		assert(exact_size.ok);
+		assert(exact_size.html == "hello");
+		client.setMaxResponseBytes(32 * 1024 * 1024);
+
+		FetchResult not_found = client.get(server.baseUrl() + "/404");
+		assert(!not_found.ok);
+		assert(not_found.status_code == 404);
+		assert(not_found.error == "HTTP 404");
+
+		FetchResult server_error = client.get(server.baseUrl() + "/500");
+		assert(!server_error.ok);
+		assert(server_error.status_code == 500);
+		assert(server_error.error == "HTTP 500");
+
+		FetchResult redirected = client.get(server.baseUrl() + "/redirect");
+		assert(redirected.ok);
+		assert(redirected.status_code == 200);
+		assert(redirected.html == "hello");
+
+		FetchResult posted = client.post(server.baseUrl() + "/post", "a=b&c=d",
+		                                 "application/x-www-form-urlencoded");
+		assert(posted.ok);
+		assert(posted.html == "posted");
+		assert(server.lastHeaders().find("Content-Type: application/x-www-form-urlencoded") !=
+		       std::string::npos);
+		assert(server.lastBody() == "a=b&c=d");
+
+		FetchResult multipart = client.post(server.baseUrl() + "/post", "--x\r\nbody",
+		                                    "multipart/form-data; boundary=x");
+		assert(multipart.ok);
+		assert(server.lastHeaders().find("Content-Type: multipart/form-data; boundary=x") !=
+		       std::string::npos);
+		assert(server.lastBody() == "--x\r\nbody");
+	}
+	{
+		MiniHttpServer server;
+		HttpClient client;
+		client.setAllowPrivateAddresses(true);
+		client.setTimeouts(1, 1);
+		auto start = std::chrono::steady_clock::now();
+		FetchResult timed_out = client.get(server.baseUrl() + "/hang");
+		auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+			std::chrono::steady_clock::now() - start);
+		assert(!timed_out.ok);
+		assert(timed_out.error.find("Timeout") != std::string::npos);
+		assert(elapsed.count() < 5000);
+	}
+	{
+		MiniHttpServer server;
+		std::string dir = tempPath("http_download");
+		std::error_code ec;
+		std::filesystem::remove_all(dir, ec);
+		std::filesystem::create_directories(dir);
+
+		DownloadResult blocked = download_url(server.baseUrl() + "/ok", dir + "/blocked");
+		assert(!blocked.ok);
+		assert(blocked.error.find("blocked") != std::string::npos);
+
+		DownloadOptions options;
+		options.allow_private_addresses = true;
+		options.connect_timeout_seconds = 1;
+		options.low_speed_time_seconds = 1;
+
+		DownloadResult not_found = download_url(server.baseUrl() + "/404",
+		                                        dir + "/missing.txt", "auto", options);
+		assert(!not_found.ok);
+		assert(not_found.error == "HTTP 404");
+		assert(!std::filesystem::exists(dir + "/missing.txt"));
+
+		DownloadResult server_error = download_url(server.baseUrl() + "/500",
+		                                           dir + "/error.txt", "auto", options);
+		assert(!server_error.ok);
+		assert(server_error.error == "HTTP 500");
+		assert(!std::filesystem::exists(dir + "/error.txt"));
+
+		DownloadResult saved = download_url(server.baseUrl() + "/ok",
+		                                    dir + "/ok.txt", "auto", options);
+		assert(saved.ok);
+		assert(readAll(saved.path) == "hello");
+
+		int count = 0;
+		for (const auto &entry : std::filesystem::directory_iterator(dir)) {
+			assert(entry.path().filename().string().find(".part") == std::string::npos);
+			assert(entry.path().filename().string().find(".tmp") == std::string::npos);
+			++count;
+		}
+		assert(count == 1);
+		std::filesystem::remove_all(dir, ec);
+	}
+	{
+		MiniHttpServer server;
+		std::string dir = tempPath("http_download_hang");
+		std::error_code ec;
+		std::filesystem::remove_all(dir, ec);
+		std::filesystem::create_directories(dir);
+		DownloadOptions options;
+		options.allow_private_addresses = true;
+		options.connect_timeout_seconds = 1;
+		options.low_speed_time_seconds = 1;
+		auto start = std::chrono::steady_clock::now();
+		DownloadResult timed_out = download_url(server.baseUrl() + "/hang",
+		                                        dir + "/out.bin", "auto", options);
+		auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+			std::chrono::steady_clock::now() - start);
+		assert(!timed_out.ok);
+		assert(timed_out.error.find("Timeout") != std::string::npos ||
+		       timed_out.error.find("timed out") != std::string::npos ||
+		       timed_out.error.find("Operation too slow") != std::string::npos);
+		assert(elapsed.count() < 5000);
+		assert(!std::filesystem::exists(dir + "/out.bin"));
+		for (const auto &entry : std::filesystem::directory_iterator(dir)) {
+			(void)entry;
+			assert(false);
+		}
+		std::filesystem::remove_all(dir, ec);
+	}
+}
+
 void testPersistence() {
 	std::string base = tempPath("persist_test");
 	std::string state = base + "/state";
@@ -216,7 +712,7 @@ void testPersistence() {
 	}
 	{
 		History h(3);
-		h.add("https://one/");
+		assert(h.add("https://one/"));
 		h.add("https://two/");
 		h.add("https://one/");
 		h.add("https://three/");
@@ -229,6 +725,18 @@ void testPersistence() {
 		assert(readAll(path) == "https://three/\n");
 		History loaded(10);
 		assert(loaded.items().size() == 1 && loaded.items()[0] == "https://three/");
+	}
+	{
+		std::string path = state + "/bare/history";
+		std::string before = readAll(path);
+		History quiet(10, false);
+		assert(quiet.add("https://private/"));
+		assert(readAll(path) == before);
+		assert(std::find(quiet.items().begin(), quiet.items().end(), "https://private/") ==
+		       quiet.items().end());
+		quiet.setEnabled(true);
+		assert(quiet.add("https://recorded/"));
+		assert(readAll(path).find("https://recorded/") != std::string::npos);
 	}
 	::unsetenv("XDG_STATE_HOME");
 	{
@@ -247,13 +755,29 @@ void testPersistence() {
 		assert(c.history_limit == 500);
 		assert(c.homepage == "https://h/");
 		assert(c.http_version == "1.1");
+		assert(c.save_history);
 		c.history_limit = 7;
+		c.save_history = false;
 		assert(c.save());
 		std::string saved = readAll(cfg_path);
 		assert(saved.find("history_limit=7\n") != std::string::npos);
+		assert(saved.find("save_history=0\n") != std::string::npos);
 		assert(saved.find("http_version=1.1\n") != std::string::npos);
 		Config reloaded;
 		assert(reloaded.history_limit == 7);
+		assert(!reloaded.save_history);
+		{
+			std::ofstream out(cfg_path);
+			out << "save_history=off\n";
+		}
+		Config off_config;
+		assert(!off_config.save_history);
+		{
+			std::ofstream out(cfg_path);
+			out << "save_history=on\n";
+		}
+		Config on_config;
+		assert(on_config.save_history);
 	}
 	{
 		std::string cfg_dir = config + "/bare";
@@ -282,6 +806,46 @@ void testPersistence() {
 		bad.homepage = "https://new/";
 		assert(!bad.save());
 	}
+	{
+		std::string state2 = base + "/state2";
+		std::filesystem::create_directories(state2 + "/bare");
+		::setenv("XDG_STATE_HOME", state2.c_str(), 1);
+
+		Bookmarks b;
+		assert(b.add("https://keep1/"));
+		assert(b.add("https://keep2/"));
+		std::filesystem::path bookmark_path = std::filesystem::path(state2) / "bare" / "bookmarks";
+		std::filesystem::remove(bookmark_path);
+		std::filesystem::create_directory(bookmark_path);
+		assert(!b.add("https://new/"));
+		assert(b.items().size() == 2 && b.items()[0] == "https://keep1/" &&
+		       b.items()[1] == "https://keep2/");
+		assert(!b.lastError().empty());
+		assert(!b.remove(0));
+		assert(b.items().size() == 2 && b.items()[0] == "https://keep1/" &&
+		       b.items()[1] == "https://keep2/");
+		assert(!b.lastError().empty());
+
+		History h(10);
+		assert(h.add("https://h1/"));
+		assert(h.add("https://h2/"));
+		std::filesystem::path history_path = std::filesystem::path(state2) / "bare" / "history";
+		std::filesystem::remove(history_path);
+		std::filesystem::create_directory(history_path);
+		assert(!h.add("https://new/"));
+		assert(h.items().size() == 2 && h.items()[0] == "https://h2/" &&
+		       h.items()[1] == "https://h1/");
+		assert(!h.lastError().empty());
+		assert(!h.remove(0));
+		assert(h.items().size() == 2 && h.items()[0] == "https://h2/" &&
+		       h.items()[1] == "https://h1/");
+		assert(!h.setLimit(1));
+		assert(h.items().size() == 2);
+		assert(!h.lastError().empty());
+		std::filesystem::remove(history_path);
+		assert(h.setLimit(1));
+		assert(h.items().size() == 1 && h.items()[0] == "https://h2/");
+	}
 	std::filesystem::remove_all(base, ec);
 }
 
@@ -292,10 +856,12 @@ int main() {
 	assert(valid_http_version("1.1"));
 	assert(!valid_http_version("2.0"));
 	testParserAndForms();
+	testFormsAdvanced();
 	testUrl();
 	testTuiText();
 	testFileIo();
 	testDownload();
+	testHttpAndSecurity();
 	testPersistence();
 	std::printf("regression tests ok\n");
 	return 0;

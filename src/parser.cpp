@@ -10,6 +10,37 @@ namespace parser_detail {
 
 Extractor::Extractor(Document &document) : doc(document) {}
 
+void Extractor::collectForms(lxb_dom_node_t *node, int depth) {
+	if (node == nullptr || depth > max_depth) {
+		return;
+	}
+	if (node->type == LXB_DOM_NODE_TYPE_ELEMENT) {
+		std::string tag = nodeName(node);
+		if (tag == "form") {
+			Form form;
+			form.action = attribute(node, "action");
+			form.method = lower(attribute(node, "method"));
+			if (form.method.empty()) {
+				form.method = "get";
+			}
+			form.enctype = lower(attribute(node, "enctype"));
+			if (form.enctype.empty()) {
+				form.enctype = "application/x-www-form-urlencoded";
+			}
+			int index = static_cast<int>(forms.size());
+			forms.push_back(std::move(form));
+			form_nodes[node] = index;
+			std::string id = attribute(node, "id");
+			if (!id.empty() && form_ids.find(id) == form_ids.end()) {
+				form_ids.emplace(std::move(id), index);
+			}
+		}
+	}
+	for (lxb_dom_node_t *child = node->first_child; child != nullptr; child = child->next) {
+		collectForms(child, depth + 1);
+	}
+}
+
 void Extractor::walkChildren(lxb_dom_node_t *node) {
 	if (node == nullptr) {
 		return;
@@ -191,19 +222,13 @@ void Extractor::visit(lxb_dom_node_t *node, int depth) {
 		return;
 	}
 
+	bool opened_form = false;
 	if (tag == "form") {
-		Form form;
-		form.action = attribute(node, "action");
-		form.method = lower(attribute(node, "method"));
-		if (form.method.empty()) {
-			form.method = "get";
+		auto form_it = form_nodes.find(node);
+		if (form_it != form_nodes.end()) {
+			form_stack.push_back(form_it->second);
+			opened_form = true;
 		}
-		form.enctype = lower(attribute(node, "enctype"));
-		if (form.enctype.empty()) {
-			form.enctype = "application/x-www-form-urlencoded";
-		}
-		forms.push_back(std::move(form));
-		form_stack.push_back(static_cast<int>(forms.size()) - 1);
 	}
 
 	if (tag == "br") return gap(1);
@@ -302,7 +327,7 @@ void Extractor::visit(lxb_dom_node_t *node, int depth) {
 		walk(child, depth + 1);
 	}
 
-	if (tag == "form" && !form_stack.empty()) {
+	if (opened_form && !form_stack.empty()) {
 		form_stack.pop_back();
 	}
 
@@ -367,6 +392,7 @@ if (html != nullptr) {
 		? lxb_dom_interface_node(html->body)
 		: lxb_dom_interface_node(html);
 	parser_detail::Extractor extractor(doc);
+	extractor.collectForms(root, 0);
 	extractor.walkChildren(root);
 	extractor.finish();
 	lxb_html_document_destroy(html);

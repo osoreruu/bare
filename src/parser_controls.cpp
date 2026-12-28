@@ -6,6 +6,18 @@ int Extractor::currentForm() const {
 	return form_stack.empty() ? -1 : form_stack.back();
 }
 
+int Extractor::controlForm(lxb_dom_node_t *node) const {
+	if (hasAttribute(node, "form")) {
+		std::string id = attribute(node, "form");
+		if (id.empty()) {
+			return -1;
+		}
+		auto it = form_ids.find(id);
+		return it == form_ids.end() ? -1 : it->second;
+	}
+	return currentForm();
+}
+
 void Extractor::addControl(FormControl control, const std::string &placeholder) {
 	flushSpace();
 	control.start = out.size();
@@ -29,11 +41,16 @@ void Extractor::collectOptions(lxb_dom_node_t *node, FormControl &control, bool 
 			if (value.empty()) {
 				value = label;
 			}
+			int option_index = static_cast<int>(control.options.size());
 			control.options.push_back(value);
 			control.option_labels.push_back(label);
-			if (!found_selected && hasAttribute(child, "selected")) {
-				control.selected = static_cast<int>(control.options.size()) - 1;
-				found_selected = true;
+			if (hasAttribute(child, "selected")) {
+				if (control.multiple) {
+					control.selected_indices.push_back(option_index);
+				} else if (!found_selected) {
+					control.selected = option_index;
+					found_selected = true;
+				}
 			}
 		} else if (name == "optgroup") {
 			collectOptions(child, control, found_selected, depth + 1);
@@ -48,7 +65,7 @@ void Extractor::handleInput(lxb_dom_node_t *node) {
 	}
 
 	FormControl control;
-	control.form = currentForm();
+	control.form = controlForm(node);
 	control.name = attribute(node, "name");
 	control.value = attribute(node, "value");
 	control.disabled = hasAttribute(node, "disabled");
@@ -112,7 +129,7 @@ void Extractor::handleInput(lxb_dom_node_t *node) {
 void Extractor::handleTextarea(lxb_dom_node_t *node) {
 	FormControl control;
 	control.type = ControlType::Textarea;
-	control.form = currentForm();
+	control.form = controlForm(node);
 	control.name = attribute(node, "name");
 	std::string raw = nodeText(node);
 	std::string value;
@@ -154,9 +171,10 @@ void Extractor::handleTextarea(lxb_dom_node_t *node) {
 void Extractor::handleSelect(lxb_dom_node_t *node) {
 	FormControl control;
 	control.type = ControlType::Select;
-	control.form = currentForm();
+	control.form = controlForm(node);
 	control.name = attribute(node, "name");
 	control.disabled = hasAttribute(node, "disabled");
+	control.multiple = hasAttribute(node, "multiple");
 	bool found_selected = false;
 	collectOptions(node, control, found_selected, 1);
 	control.width = 20;
@@ -202,7 +220,7 @@ void Extractor::handleButton(lxb_dom_node_t *node) {
 	control.type = type == "reset" ? ControlType::Reset
 		: type == "button" ? ControlType::Button
 		: ControlType::Submit;
-	control.form = currentForm();
+	control.form = controlForm(node);
 	control.name = attribute(node, "name");
 	control.value = attribute(node, "value");
 	control.disabled = hasAttribute(node, "disabled");

@@ -35,8 +35,10 @@ struct FormControl {
 	std::string label;
 	bool checked = false;
 	bool disabled = false;
+	bool multiple = false;
 	std::vector<std::string> options;
 	std::vector<std::string> option_labels;
+	std::vector<int> selected_indices;
 	int selected = 0;
 	size_t start = 0;
 	size_t end = 0;

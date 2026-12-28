@@ -26,7 +26,9 @@ static std::string ask_url() {
 	if (fgets(url, sizeof(url), stdin) == nullptr) {
 		return {};
 	}
-	url[strcspn(url, "\n")] = '\0';
+	if (char *newline = std::strchr(url, '\n')) {
+		*newline = '\0';
+	}
 	return url;
 }
 
@@ -88,20 +90,21 @@ static int run(int argc, char **argv) {
 	std::string initial_url = normalize_input_url(input);
 
 	Bookmarks bookmarks;
-	History history(static_cast<size_t>(config.history_limit));
+	History history(static_cast<size_t>(config.history_limit), config.save_history);
 	std::vector<std::string> back_stack;
 	std::string current_url;
 	std::string fragment;
 	Document doc;
 
-	auto load_page = [&](const std::string &target, const std::string *post_body = nullptr) {
+	auto load_page = [&](const std::string &target, const std::string *post_body = nullptr,
+	                     const std::string &content_type = {}) {
 		client.setVersion(config.http_version);
 		std::string clean_url;
 		std::string new_fragment;
 		split_fragment(target, clean_url, new_fragment);
 
 		FetchResult page = post_body != nullptr
-			? client.post(clean_url, *post_body)
+			? client.post(clean_url, *post_body, content_type)
 			: client.get(clean_url);
 		if (!page.ok) {
 			current_url = target;
@@ -113,7 +116,9 @@ static int run(int argc, char **argv) {
 		doc = parse_document(page.html.data(), page.html.size());
 		current_url = page.effective_url.empty() ? clean_url : page.effective_url;
 		fragment = new_fragment;
-		history.add(current_url);
+		if (!history.add(current_url) && !history.lastError().empty()) {
+			tui.notify("History not saved: " + history.lastError());
+		}
 	};
 
 	load_page(initial_url);
@@ -156,7 +161,7 @@ static int run(int argc, char **argv) {
 				: resolve_url(current_url, action.target);
 			back_stack.push_back(current_url);
 			if (action.post) {
-				load_page(target, &action.body);
+				load_page(target, &action.body, action.content_type);
 			} else {
 				load_page(build_get_target(target, action.body));
 			}

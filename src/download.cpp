@@ -20,8 +20,8 @@ struct WriteContext {
 	bool failed = false;
 };
 
-constexpr long connect_timeout_seconds = 10;
-constexpr long low_speed_time_seconds = 30;
+constexpr long default_connect_timeout_seconds = 10;
+constexpr long default_low_speed_time_seconds = 30;
 
 int hexValue(char c) {
 	if (c >= '0' && c <= '9') return c - '0';
@@ -125,7 +125,8 @@ std::string suggested_filename(const std::string &url) {
 }
 
 DownloadResult download_url(const std::string &url, const std::string &destination,
-                            const std::string &http_version) {
+                            const std::string &http_version,
+                            const DownloadOptions &options) {
 	DownloadResult result;
 	if (destination.empty()) {
 		result.error = "empty file name";
@@ -179,6 +180,13 @@ DownloadResult download_url(const std::string &url, const std::string &destinati
 		return result;
 	}
 
+	long connect_timeout = options.connect_timeout_seconds > 0
+		? options.connect_timeout_seconds
+		: default_connect_timeout_seconds;
+	long low_speed_time = options.low_speed_time_seconds > 0
+		? options.low_speed_time_seconds
+		: default_low_speed_time_seconds;
+
 	curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
 	curl_easy_setopt(curl, CURLOPT_USERAGENT, "BareBrowser/0.2 (contact@example.com)");
 	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
@@ -186,21 +194,31 @@ DownloadResult download_url(const std::string &url, const std::string &destinati
 	curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
 	curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
 	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, connect_timeout_seconds);
+	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, connect_timeout);
 	curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
-	curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, static_cast<double>(low_speed_time_seconds));
+	curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, low_speed_time);
 	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeToFile);
 	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &context);
 	apply_http_version(curl, http_version);
 	apply_http_protocols(curl);
+	PrivateNetworkGuard guard;
+	guard.allow_private_addresses = options.allow_private_addresses;
+	apply_private_network_guard(curl, &guard);
 
 	CURLcode code = curl_easy_perform(curl);
+	long response_code = 0;
+	curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response_code);
 	int close_status = std::fclose(context.file);
 	if (close_status != 0) {
 		context.failed = true;
 	}
 	curl_easy_cleanup(curl);
 
+	if (guard.blocked) {
+		std::remove(temporary.c_str());
+		result.error = "blocked non-public address";
+		return result;
+	}
 	if (context.failed) {
 		std::remove(temporary.c_str());
 		result.error = "write error";
@@ -208,7 +226,14 @@ DownloadResult download_url(const std::string &url, const std::string &destinati
 	}
 	if (code != CURLE_OK) {
 		std::remove(temporary.c_str());
-		result.error = curl_easy_strerror(code);
+		result.error = response_code >= 400
+			? "HTTP " + std::to_string(response_code)
+			: curl_easy_strerror(code);
+		return result;
+	}
+	if (response_code != 0 && (response_code < 200 || response_code >= 300)) {
+		std::remove(temporary.c_str());
+		result.error = "HTTP " + std::to_string(response_code);
 		return result;
 	}
 

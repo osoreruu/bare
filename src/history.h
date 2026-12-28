@@ -5,18 +5,22 @@
 
 class History {
 public:
-	explicit History(size_t limit = 500);
+	explicit History(size_t limit = 500, bool enabled = true);
 
 	const std::vector<std::string> &items() const;
-	void add(const std::string &url);
+	const std::string &lastError() const;
+	bool add(const std::string &url);
 	bool remove(size_t index);
-	void setLimit(size_t limit);
+	bool setLimit(size_t limit);
+	void setEnabled(bool enabled);
 
 private:
 	std::string path_;
 	size_t limit_;
+	bool enabled_;
 	std::vector<std::string> items_;
+	std::string last_error_;
 
 	void load();
-	void save() const;
+	bool save();
 };

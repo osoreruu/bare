@@ -234,9 +234,21 @@ TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fr
 			return true;
 		case ControlType::Select:
 			if (!control.options.empty()) {
-				control.selected = (control.selected + 1) %
-					static_cast<int>(control.options.size());
-				refreshLayout();
+				if (control.multiple) {
+					std::vector<int> chosen = control.selected_indices;
+					std::string title = control.name.empty()
+						? "Select options"
+						: "Select: " + control.name;
+					if (tuiMultiSelect(title, control.option_labels, chosen,
+					                   has_colors_)) {
+						control.selected_indices = std::move(chosen);
+						refreshLayout();
+					}
+				} else {
+					control.selected = (control.selected + 1) %
+						static_cast<int>(control.options.size());
+					refreshLayout();
+				}
 			}
 			return true;
 		default:
@@ -304,7 +316,13 @@ TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fr
 			return makeAction(TuiActionType::Quit);
 		}
 		if (ch == L'm') {
-			notice = bookmarks.add(url) ? "Bookmark added" : "Already bookmarked";
+			if (bookmarks.add(url)) {
+				notice = "Bookmark added";
+			} else if (!bookmarks.lastError().empty()) {
+				notice = "Bookmark not saved: " + bookmarks.lastError();
+			} else {
+				notice = "Already bookmarked";
+			}
 			continue;
 		}
 		if (ch == L'b') {
@@ -315,7 +333,14 @@ TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fr
 			std::string target = tuiBrowseList(
 				"Bookmarks",
 				[&]() -> const std::vector<std::string> & { return bookmarks.items(); },
-				[&](size_t index) { bookmarks.remove(index); },
+				[&](size_t index) -> std::string {
+					if (bookmarks.remove(index)) {
+						return {};
+					}
+					return bookmarks.lastError().empty()
+						? "Failed to remove bookmark"
+						: "Bookmark not saved: " + bookmarks.lastError();
+				},
 				has_colors_);
 			if (!target.empty()) {
 				return makeAction(TuiActionType::Open, target, true);
@@ -330,7 +355,14 @@ TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fr
 			std::string target = tuiBrowseList(
 				"History",
 				[&]() -> const std::vector<std::string> & { return history.items(); },
-				[&](size_t index) { history.remove(index); },
+				[&](size_t index) -> std::string {
+					if (history.remove(index)) {
+						return {};
+					}
+					return history.lastError().empty()
+						? "Failed to remove history entry"
+						: "History not saved: " + history.lastError();
+				},
 				has_colors_);
 			if (!target.empty()) {
 				return makeAction(TuiActionType::Open, target, true);
@@ -339,8 +371,13 @@ TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fr
 		}
 		if (ch == L'o') {
 			if (configScreen(config)) {
-				history.setLimit(static_cast<size_t>(config.history_limit));
-				notice = "Settings saved";
+				history.setEnabled(config.save_history);
+				if (!history.setLimit(static_cast<size_t>(config.history_limit))) {
+					notice = "Settings saved, but history not saved: " +
+						history.lastError();
+				} else {
+					notice = "Settings saved";
+				}
 			}
 			continue;
 		}
@@ -395,7 +432,10 @@ TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fr
 						TuiAction action;
 						action.type = TuiActionType::Submit;
 						action.target = page.forms[static_cast<size_t>(form_index)].action;
-						action.body = build_form_data(page, form_index, control_index);
+						FormSubmission submission =
+							build_form_submission(page, form_index, control_index);
+						action.body = std::move(submission.body);
+						action.content_type = std::move(submission.content_type);
 						action.post =
 							page.forms[static_cast<size_t>(form_index)].method == "post";
 						action.form_index = form_index;
