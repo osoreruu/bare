@@ -1,7 +1,7 @@
 <div align="center">
 	<img src="src/logo.svg" alt="bare." width="220">
 
-**A lightweight, Lynx-like terminal web browser written in C++20.**
+**A lightweight, terminal web browser written in C++20.**
 
 ![License](https://img.shields.io/badge/license-GPL--3.0-blue)
 ![Language](https://img.shields.io/badge/language-C%2B%2B20-orange)
