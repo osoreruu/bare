@@ -538,7 +538,8 @@ std::string directory_listing_html(const std::string &title,
 
 Document document_from_response(const std::string &body,
                                 const std::string &content_type,
-                                const std::string &url) {
+                                const std::string &url,
+                                const ContentOptions &options) {
 	std::string scheme = url_scheme(url);
 	std::string mime = baseMimeType(content_type);
 
@@ -585,7 +586,7 @@ Document document_from_response(const std::string &body,
 		}
 		return parseGeneratedHtml(renderPlainText(body));
 	}
-	if (scheme == "ftp" || scheme == "ftps") {
+	if (options.directory_listing && (scheme == "ftp" || scheme == "ftps")) {
 		std::string listing = renderFtpListing(body, url);
 		if (!listing.empty()) {
 			return parseGeneratedHtml(listing);

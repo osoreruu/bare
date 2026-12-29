@@ -1089,6 +1089,9 @@ void fetchFile(const std::string &current, const ParsedUrl &parsed,
 			if (name.empty()) {
 				continue;
 			}
+			if (!options.show_hidden_files && name[0] == '.') {
+				continue;
+			}
 			std::error_code entry_error;
 			bool is_directory = entry.is_directory(entry_error);
 			entry_error.clear();
@@ -1376,6 +1379,9 @@ void fetchSmb(const std::string &current, const ParsedUrl &parsed,
 				? std::string(entry->name, entry->namelen)
 				: std::string(entry->name);
 			if (name.empty() || name == "." || name == "..") {
+				continue;
+			}
+			if (!options.show_hidden_files && name[0] == '.') {
 				continue;
 			}
 			bool is_directory = entry->smbc_type == SMBC_DIR ||

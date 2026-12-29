@@ -93,6 +93,18 @@ Config::Config() {
 		defaults += "max_redirects=5\n";
 		defaults += "# allow connections to private/loopback/link-local addresses (0 = blocked)\n";
 		defaults += "allow_private_addresses=0\n";
+		defaults += "# protocol families for non-HTTP(S) browsing (0 = disabled)\n";
+		defaults += "enable_ftp=1\n";
+		defaults += "enable_sftp=1\n";
+		defaults += "enable_gopher=1\n";
+		defaults += "enable_gemini=1\n";
+		defaults += "enable_spartan=1\n";
+		defaults += "enable_finger=1\n";
+		defaults += "enable_file=1\n";
+		defaults += "enable_smb=1\n";
+		defaults += "# show directory listings (FTP/file/SMB) and dotfiles in local listings\n";
+		defaults += "directory_listing=1\n";
+		defaults += "show_hidden_files=1\n";
 		defaults += "# maximum number of saved history entries\n";
 		defaults += "history_limit=500\n";
 		defaults += "# record visited pages in history (0 = disabled, incognito-like)\n";
@@ -152,6 +164,26 @@ Config::Config() {
 			parseBoundedInt(value, 0, 100, max_redirects);
 		} else if (key == "allow_private_addresses") {
 			parseBool(value, allow_private_addresses);
+		} else if (key == "enable_ftp") {
+			parseBool(value, protocols.ftp);
+		} else if (key == "enable_sftp") {
+			parseBool(value, protocols.sftp);
+		} else if (key == "enable_gopher") {
+			parseBool(value, protocols.gopher);
+		} else if (key == "enable_gemini") {
+			parseBool(value, protocols.gemini);
+		} else if (key == "enable_spartan") {
+			parseBool(value, protocols.spartan);
+		} else if (key == "enable_finger") {
+			parseBool(value, protocols.finger);
+		} else if (key == "enable_file") {
+			parseBool(value, protocols.file);
+		} else if (key == "enable_smb") {
+			parseBool(value, protocols.smb);
+		} else if (key == "directory_listing") {
+			parseBool(value, protocols.directory_listing);
+		} else if (key == "show_hidden_files") {
+			parseBool(value, protocols.show_hidden_files);
 		} else if (key == "theme") {
 			if (valid_theme(value)) {
 				theme = value;
@@ -189,6 +221,20 @@ bool Config::save() const {
 	content += "# allow connections to private/loopback/link-local addresses (0 = blocked)\n";
 	content += "allow_private_addresses=" +
 		std::string(allow_private_addresses ? "1" : "0") + "\n";
+	content += "# protocol families for non-HTTP(S) browsing (0 = disabled)\n";
+	content += "enable_ftp=" + std::string(protocols.ftp ? "1" : "0") + "\n";
+	content += "enable_sftp=" + std::string(protocols.sftp ? "1" : "0") + "\n";
+	content += "enable_gopher=" + std::string(protocols.gopher ? "1" : "0") + "\n";
+	content += "enable_gemini=" + std::string(protocols.gemini ? "1" : "0") + "\n";
+	content += "enable_spartan=" + std::string(protocols.spartan ? "1" : "0") + "\n";
+	content += "enable_finger=" + std::string(protocols.finger ? "1" : "0") + "\n";
+	content += "enable_file=" + std::string(protocols.file ? "1" : "0") + "\n";
+	content += "enable_smb=" + std::string(protocols.smb ? "1" : "0") + "\n";
+	content += "# show directory listings (FTP/file/SMB) and dotfiles in local listings\n";
+	content += "directory_listing=" +
+		std::string(protocols.directory_listing ? "1" : "0") + "\n";
+	content += "show_hidden_files=" +
+		std::string(protocols.show_hidden_files ? "1" : "0") + "\n";
 	content += "# maximum number of saved history entries\n";
 	content += "history_limit=" + std::to_string(history_limit) + "\n";
 	content += "# record visited pages in history (0 = disabled, incognito-like)\n";

@@ -1,4 +1,5 @@
 #pragma once
+#include "protocols.h"
 #include <curl/curl.h>
 #include <string>
 
@@ -27,7 +28,8 @@ struct FetchResult {
 
 bool valid_http_version(const std::string &version);
 void apply_http_version(CURL *curl, const std::string &version);
-void apply_http_protocols(CURL *curl);
+void apply_http_protocols(CURL *curl,
+                          const ProtocolSettings &protocols = ProtocolSettings{});
 
 class HttpClient {
 public:
@@ -44,6 +46,7 @@ public:
 	void setUserAgent(const std::string &user_agent);
 	void setMaxRedirects(long max_redirects);
 	void setAllowPrivateAddresses(bool allow);
+	void setProtocolSettings(const ProtocolSettings &protocols);
 	void setTimeouts(long connect_timeout_seconds, long transfer_timeout_seconds);
 	void setMaxResponseBytes(size_t bytes);
 
@@ -55,6 +58,7 @@ private:
 	long connect_timeout_seconds_ = 10;
 	long transfer_timeout_seconds_ = 30;
 	bool allow_private_addresses_ = false;
+	ProtocolSettings protocols_;
 	size_t max_response_bytes_ = size_t{32} * 1024 * 1024;
 
 	FetchResult perform(const std::string &url, const std::string *body,

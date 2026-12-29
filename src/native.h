@@ -10,6 +10,7 @@ struct NativeOptions {
 	std::string user_agent;
 	bool allow_private_addresses = false;
 	bool directory_listing = true;
+	bool show_hidden_files = true;
 	bool idle_timeout = false;
 	size_t max_response_bytes = size_t{32} * 1024 * 1024;
 };

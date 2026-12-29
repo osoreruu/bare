@@ -136,6 +136,11 @@ DownloadResult download_url(const std::string &url, const std::string &destinati
 		result.error = "empty file name";
 		return result;
 	}
+	std::string scheme = url_scheme(url);
+	if (!options.protocols.allows(scheme)) {
+		result.error = "protocol disabled: " + scheme;
+		return result;
+	}
 
 	std::filesystem::path target(expandHome(destination));
 	std::error_code fs_error;
@@ -195,7 +200,6 @@ DownloadResult download_url(const std::string &url, const std::string &destinati
 		user_agent = default_user_agent;
 	}
 
-	std::string scheme = url_scheme(url);
 	if (is_native_scheme(scheme)) {
 		NativeOptions native_options;
 		native_options.connect_timeout_seconds = connect_timeout;
@@ -204,6 +208,7 @@ DownloadResult download_url(const std::string &url, const std::string &destinati
 		native_options.user_agent = user_agent;
 		native_options.allow_private_addresses = options.allow_private_addresses;
 		native_options.directory_listing = false;
+		native_options.show_hidden_files = options.protocols.show_hidden_files;
 		native_options.idle_timeout = true;
 		native_options.max_response_bytes = 0;
 		bool write_failed = false;
@@ -268,7 +273,7 @@ DownloadResult download_url(const std::string &url, const std::string &destinati
 	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeToFile);
 	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &context);
 	apply_http_version(curl, http_version);
-	apply_http_protocols(curl);
+	apply_http_protocols(curl, options.protocols);
 	PrivateNetworkGuard guard;
 	guard.allow_private_addresses = options.allow_private_addresses;
 	apply_private_network_guard(curl, &guard);

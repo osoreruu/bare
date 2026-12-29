@@ -44,11 +44,12 @@ extractor.
 - **HTTP protocol selection** in settings: auto, HTTP/0.9, 1.0, 1.1, 2 (TCP), and 3 (UDP/QUIC)
 - **Visual customization** in settings: themes (`default`, `mono`, `green`, `amber`, `ocean`), link underlines, status-bar hints, tab width, and centered page width
 - **Network customization** in settings: connect/transfer timeouts, redirect limit, response-size cap, custom User-Agent, and opt-in private-network access
+- **Protocol controls** in settings: independently enable/disable FTP(S), SFTP/SCP, Gopher(S), Gemini, Spartan, Finger, `file://`, and SMB; toggle directory listings and hidden files in local/SMB listings
 - **UTF-8 and wide-character TUI** with display-width-aware wrapping and terminal resize handling
 - **Start screen** with logo, URL input, and pre-filled homepage
 - **Persistent bookmarks and history** stored under the XDG directories, with rollback and error notices on save failure
 - **History toggle** in settings to stop recording visited pages (incognito-like); existing history is left on disk
-- **Scrollable in-app settings editor** (`o`) for browsing, privacy, network, and visual options with validation
+- **Scrollable in-app settings editor** (`o`) for browsing, privacy, network, protocol, and visual options with validation
 - **File downloads** (`d`/`D`) for HTML, libcurl-backed, native, and `file://`
   resources with streaming `.part` files and atomic rename
 - **Atomic state writes** for config, bookmarks, and history via temporary files
@@ -61,7 +62,8 @@ extractor.
 - Native `gemini://` requires TLS certificate and hostname/IP verification (TLS 1.2+, system trust store, SNI); certificate failures are errors with no opt-out. Gemini redirects must stay on `gemini://`; Spartan redirects must stay on the same scheme, host, and effective port.
 - HTTP requests treat any final non-2xx status (for example 404 or 500) as an error, including after redirects; downloads also report HTTP status failures.
 - SSRF protection rejects non-global destination addresses (loopback, private, link-local/metadata, CGNAT, multicast, IPv4-mapped, and similar IPv6 ranges) before a socket is opened, for page loads, redirects, and downloads across libcurl and native protocols. Local/private addresses are blocked by default; `allow_private_addresses=1` is an explicit opt-in for local network browsing. SMB pre-resolves all host addresses and checks them before libsmbclient connects (see limitations in `ARCHITECTURE.md`).
-- `file://` accepts only local hosts (`file:///path` or `file://localhost/path`), rejects userinfo and ports, and reads only regular files or directory listings. Directory URLs cannot be downloaded as files.
+- Each non-HTTP(S) protocol family can be disabled in settings; disabled schemes fail with `protocol disabled: <scheme>` for page loads and downloads before any network or filesystem access. Disabling a family also removes its libcurl schemes from the transport allowlist.
+- `file://` accepts only local hosts (`file:///path` or `file://localhost/path`), rejects userinfo and ports, and reads only regular files or directory listings. Directory URLs cannot be downloaded as files. `directory_listing=0` rejects `file://`/SMB directories and leaves FTP listings as plain text; `show_hidden_files=0` hides dot-prefixed entries in `file://` and SMB listings.
 - Native downloads use an idle transfer timeout while curl downloads keep the low-speed timeout; both finish through a unique temporary file and atomic rename. `smb://` requires a build with `BARE_HAVE_SMB`/libsmbclient and otherwise reports that SMB support is unavailable.
 - Page fetches default to a 30 s total timeout and 10 s connect timeout; downloads allow large files but default to aborting after 30 s below 1 byte/sec. Both are configurable with `connect_timeout` and `transfer_timeout`.
 - Control and ANSI escape bytes are stripped from page text, attributes, form labels, and `textarea`.
@@ -180,9 +182,9 @@ available.
 | `file` | Native local I/O | Local regular files and directory listings only |
 | `smb` | Optional libsmbclient | `smb://[domain;]user:password@host/share/path`; requires a build with SMB support |
 
-Settings for private-network access, timeouts, redirect limits, User-Agent, and
-response-size limits apply across the applicable protocols. `file://` never
-opens a network socket.
+Settings for private-network access, timeouts, redirect limits, User-Agent,
+response-size limits, protocol enablement, and directory/hidden-file display
+apply across the applicable protocols. `file://` never opens a network socket.
 
 ## Keybindings
 
@@ -215,6 +217,19 @@ General and network options:
 - **Max redirects** — 0–100 redirect hops (default 5; `0` disables redirect following)
 - **Max response (MiB)** — maximum page response body, 1–4096 MiB (default 32)
 - **Allow private network** — opt-in bypass of the SSRF address guard for loopback/LAN browsing (default off)
+
+Protocol and listing options:
+
+- **Enable FTP(S)** — allow `ftp://` and `ftps://` page loads/downloads (`enable_ftp`, default on)
+- **Enable SFTP/SCP** — allow `sftp://` and `scp://` page loads/downloads (`enable_sftp`, default on)
+- **Enable Gopher(S)** — allow `gopher://` and `gophers://` page loads/downloads (`enable_gopher`, default on)
+- **Enable Gemini** — allow native `gemini://` page loads/downloads (`enable_gemini`, default on)
+- **Enable Spartan** — allow native `spartan://` page loads/downloads (`enable_spartan`, default on)
+- **Enable Finger** — allow native `finger://` page loads/downloads (`enable_finger`, default on)
+- **Enable local file** — allow local `file://` browsing and downloads (`enable_file`, default on)
+- **Enable SMB** — allow `smb://` page loads/downloads when built with libsmbclient (`enable_smb`, default on)
+- **Directory listings** — show FTP/file/SMB directory listings (`directory_listing`, default on); when off, `file://`/SMB directories report `path is a directory` and FTP listings render as plain text
+- **Show hidden files** — include dot-prefixed entries in `file://` and SMB directory listings (`show_hidden_files`, default on)
 
 History and visual options:
 

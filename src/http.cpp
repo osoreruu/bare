@@ -199,22 +199,38 @@ bool valid_http_version(const std::string &version) {
 	       version == "1.1" || version == "2" || version == "3";
 }
 
-void apply_http_protocols(CURL *curl) {
+void apply_http_protocols(CURL *curl, const ProtocolSettings &protocols) {
 	if (curl == nullptr) {
 		return;
 	}
 #if LIBCURL_VERSION_NUM >= 0x075500
-	curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR,
-	                 "http,https,ftp,ftps,gopher,gophers,sftp,scp");
+	std::string allowed = "http,https";
+	if (protocols.ftp) {
+		allowed += ",ftp,ftps";
+	}
+	if (protocols.sftp) {
+		allowed += ",sftp,scp";
+	}
+	if (protocols.gopher) {
+		allowed += ",gopher,gophers";
+	}
+	curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, allowed.c_str());
 	curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
 #else
-	long protocols = CURLPROTO_HTTP | CURLPROTO_HTTPS | CURLPROTO_FTP |
-	                 CURLPROTO_FTPS | CURLPROTO_GOPHER | CURLPROTO_SFTP |
-	                 CURLPROTO_SCP;
+	long allowed = CURLPROTO_HTTP | CURLPROTO_HTTPS;
+	if (protocols.ftp) {
+		allowed |= CURLPROTO_FTP | CURLPROTO_FTPS;
+	}
+	if (protocols.sftp) {
+		allowed |= CURLPROTO_SFTP | CURLPROTO_SCP;
+	}
+	if (protocols.gopher) {
+		allowed |= CURLPROTO_GOPHER;
 #ifdef CURLPROTO_GOPHERS
-	protocols |= CURLPROTO_GOPHERS;
+		allowed |= CURLPROTO_GOPHERS;
 #endif
-	curl_easy_setopt(curl, CURLOPT_PROTOCOLS, protocols);
+	}
+	curl_easy_setopt(curl, CURLOPT_PROTOCOLS, allowed);
 	curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
 #endif
 }
@@ -278,6 +294,10 @@ void HttpClient::setAllowPrivateAddresses(bool allow) {
 	allow_private_addresses_ = allow;
 }
 
+void HttpClient::setProtocolSettings(const ProtocolSettings &protocols) {
+	protocols_ = protocols;
+}
+
 void HttpClient::setTimeouts(long connect_timeout_seconds, long transfer_timeout_seconds) {
 	if (connect_timeout_seconds > 0) {
 		connect_timeout_seconds_ = connect_timeout_seconds;
@@ -299,6 +319,10 @@ FetchResult HttpClient::perform(const std::string &url, const std::string *body,
                                 const std::string &content_type) {
 	FetchResult result;
 	std::string scheme = url_scheme(url);
+	if (!protocols_.allows(scheme)) {
+		result.error = "protocol disabled: " + scheme;
+		return result;
+	}
 	if (is_native_scheme(scheme)) {
 		if (body != nullptr) {
 			result.error = "POST is not supported for " + scheme + " URLs";
@@ -310,6 +334,8 @@ FetchResult HttpClient::perform(const std::string &url, const std::string *body,
 		options.max_redirects = max_redirects_;
 		options.user_agent = user_agent_;
 		options.allow_private_addresses = allow_private_addresses_;
+		options.directory_listing = protocols_.directory_listing;
+		options.show_hidden_files = protocols_.show_hidden_files;
 		options.max_response_bytes = max_response_bytes_;
 		bool no_memory = false;
 		NativeResult native = native_fetch(
@@ -366,7 +392,7 @@ FetchResult HttpClient::perform(const std::string &url, const std::string *body,
 	curl_easy_setopt(curl_, CURLOPT_WRITEFUNCTION, write_callback);
 	curl_easy_setopt(curl_, CURLOPT_WRITEDATA, &write);
 	apply_http_version(curl_, version_);
-	apply_http_protocols(curl_);
+	apply_http_protocols(curl_, protocols_);
 	PrivateNetworkGuard guard;
 	guard.allow_private_addresses = allow_private_addresses_;
 	apply_private_network_guard(curl_, &guard);

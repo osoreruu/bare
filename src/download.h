@@ -1,4 +1,5 @@
 #pragma once
+#include "protocols.h"
 #include <string>
 
 struct DownloadResult {
@@ -13,6 +14,7 @@ struct DownloadOptions {
 	long max_redirects = 5;
 	std::string user_agent = "BareBrowser/0.2 (contact@example.com)";
 	bool allow_private_addresses = false;
+	ProtocolSettings protocols;
 };
 
 std::string suggested_filename(const std::string &url);

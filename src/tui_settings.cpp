@@ -155,6 +155,16 @@ bool Tui::configScreen(Config &config) {
 		FieldMaxRedirects,
 		FieldMaxResponse,
 		FieldAllowPrivate,
+		FieldEnableFtp,
+		FieldEnableSftp,
+		FieldEnableGopher,
+		FieldEnableGemini,
+		FieldEnableSpartan,
+		FieldEnableFinger,
+		FieldEnableFile,
+		FieldEnableSmb,
+		FieldDirectoryListing,
+		FieldShowHiddenFiles,
 		FieldSaveHistory,
 		FieldHistoryLimit,
 		FieldTheme,
@@ -191,6 +201,16 @@ bool Tui::configScreen(Config &config) {
 	std::string max_redirects = std::to_string(config.max_redirects);
 	std::string max_response_mb = std::to_string(config.max_response_mb);
 	bool allow_private_addresses = config.allow_private_addresses;
+	bool enable_ftp = config.protocols.ftp;
+	bool enable_sftp = config.protocols.sftp;
+	bool enable_gopher = config.protocols.gopher;
+	bool enable_gemini = config.protocols.gemini;
+	bool enable_spartan = config.protocols.spartan;
+	bool enable_finger = config.protocols.finger;
+	bool enable_file = config.protocols.file;
+	bool enable_smb = config.protocols.smb;
+	bool directory_listing = config.protocols.directory_listing;
+	bool show_hidden_files = config.protocols.show_hidden_files;
 	bool save_history = config.save_history;
 	std::string history_limit = std::to_string(config.history_limit);
 	bool underline_links = config.underline_links;
@@ -246,6 +266,16 @@ bool Tui::configScreen(Config &config) {
 	fields.push_back(textField("Max redirects (0=off)", FieldKind::Integer, &max_redirects));
 	fields.push_back(textField("Max response (MiB)", FieldKind::Integer, &max_response_mb));
 	fields.push_back(toggleField("Allow private network", &allow_private_addresses));
+	fields.push_back(toggleField("Enable FTP(S)", &enable_ftp));
+	fields.push_back(toggleField("Enable SFTP/SCP", &enable_sftp));
+	fields.push_back(toggleField("Enable Gopher(S)", &enable_gopher));
+	fields.push_back(toggleField("Enable Gemini", &enable_gemini));
+	fields.push_back(toggleField("Enable Spartan", &enable_spartan));
+	fields.push_back(toggleField("Enable Finger", &enable_finger));
+	fields.push_back(toggleField("Enable local file", &enable_file));
+	fields.push_back(toggleField("Enable SMB", &enable_smb));
+	fields.push_back(toggleField("Directory listings", &directory_listing));
+	fields.push_back(toggleField("Show hidden files", &show_hidden_files));
 	fields.push_back(toggleField("Save history", &save_history));
 	fields.push_back(textField("History limit", FieldKind::Integer, &history_limit));
 	fields.push_back(choiceField("Theme", &themeKeys, &themeLabels, &theme_index));
@@ -335,6 +365,16 @@ bool Tui::configScreen(Config &config) {
 		updated.max_redirects = new_max_redirects;
 		updated.max_response_mb = new_max_response;
 		updated.allow_private_addresses = allow_private_addresses;
+		updated.protocols.ftp = enable_ftp;
+		updated.protocols.sftp = enable_sftp;
+		updated.protocols.gopher = enable_gopher;
+		updated.protocols.gemini = enable_gemini;
+		updated.protocols.spartan = enable_spartan;
+		updated.protocols.finger = enable_finger;
+		updated.protocols.file = enable_file;
+		updated.protocols.smb = enable_smb;
+		updated.protocols.directory_listing = directory_listing;
+		updated.protocols.show_hidden_files = show_hidden_files;
 		updated.save_history = save_history;
 		updated.history_limit = new_history_limit;
 		updated.theme = themeKeys[theme_index];

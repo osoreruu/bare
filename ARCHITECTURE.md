@@ -11,17 +11,18 @@ non-interactive pipeline output.
 | Module | Responsibility | Main dependencies |
 | --- | --- | --- |
 | `main.cpp` | Process wiring, config-driven `HttpClient`/download setup for both interactive and pipeline modes, interactive/non-interactive mode selection, navigation loop, back stack, GET target cleanup, Gemini input prompt loop, action dispatch. | All public module headers, libcurl global init, POSIX tty check. |
-| `http.{h,cpp}` | `HttpClient`: one persistent libcurl easy handle for HTTP(S), FTP(S), SFTP/SCP, and Gopher(S) page GET (POST only for HTTP/HTTPS), cookies, redirects, HTTP version selection, protocol allowlists (HTTP/HTTPS redirects only), non-2xx HTTP status rejection, SSRF socket guard for public addresses, configurable User-Agent/redirect limit/timeouts, response size cap (32 MiB default), MIME capture, and dispatch for native schemes. | libcurl, POSIX sockets for the open-socket callback, `native`, `url`. |
-| `native.{h,cpp}` | Native protocol clients for `gemini://` (OpenSSL TLS, default 1965), `spartan://` (TCP, default 300), `finger://` (TCP, default 79), `file://` (local regular files and directory listings), and optional `smb://` via libsmbclient. Parses native URLs, resolves hosts and checks every resolved address against the public-address guard before connecting, streams bodies with response-size caps and timeouts, and enforces native redirect rules. | OpenSSL, POSIX sockets/`getaddrinfo`, optional libsmbclient, `http` address predicate, `url`, `content`. |
-| `content.{h,cpp}` | Converts response bytes and MIME type into a renderable `Document`: Lexbor HTML parsing, gemtext/Spartan rendering with links, Gopher menu rendering, FTP/file/SMB directory-listing HTML, plain-text preformatted rendering, binary-content placeholders, and MIME inference when a protocol supplies no content type. | Lexbor via `parser`, `url`. |
-| `download.{h,cpp}` | `download_url` and `suggested_filename`: streaming file download to a unique `.part.XXXXXX` file, SSRF socket guard for libcurl protocols, native fetch dispatch for native schemes, HTTP status checks, configurable timeout/stall/redirect/User-Agent options, protocol checks, safe filename generation, atomic rename. Native downloads stream through `native_fetch` without the page response cap and use an idle transfer deadline. | libcurl, POSIX `mkstemp`/`fdopen`/sockets, `http` protocol/version/guard helpers, `native`, `url`. |
+| `http.{h,cpp}` | `HttpClient`: one persistent libcurl easy handle for HTTP(S), FTP(S), SFTP/SCP, and Gopher(S) page GET (POST only for HTTP/HTTPS), cookies, redirects, HTTP version selection, protocol allowlists narrowed by configured protocol settings (HTTP/HTTPS redirects only), disabled-scheme rejection before transport, non-2xx HTTP status rejection, SSRF socket guard for public addresses, configurable User-Agent/redirect limit/timeouts, response size cap (32 MiB default), MIME capture, and dispatch for native schemes. | libcurl, POSIX sockets for the open-socket callback, `native`, `protocols`, `url`. |
+| `native.{h,cpp}` | Native protocol clients for `gemini://` (OpenSSL TLS, default 1965), `spartan://` (TCP, default 300), `finger://` (TCP, default 79), `file://` (local regular files and directory listings), and optional `smb://` via libsmbclient. Parses native URLs, resolves hosts and checks every resolved address against the public-address guard before connecting, streams bodies with response-size caps and timeouts, applies directory-listing and hidden-file display options, and enforces native redirect rules. | OpenSSL, POSIX sockets/`getaddrinfo`, optional libsmbclient, `http` address predicate, `url`, `content`. |
+| `content.{h,cpp}` | Converts response bytes and MIME type into a renderable `Document`: Lexbor HTML parsing, gemtext/Spartan rendering with links, Gopher menu rendering, FTP/file/SMB directory-listing HTML (FTP listing interpretation gated by `ContentOptions`), plain-text preformatted rendering, binary-content placeholders, and MIME inference when a protocol supplies no content type. | Lexbor via `parser`, `url`. |
+| `download.{h,cpp}` | `download_url` and `suggested_filename`: streaming file download to a unique `.part.XXXXXX` file, protocol enablement check before temp-file creation, SSRF socket guard for libcurl protocols, native fetch dispatch for native schemes, HTTP status checks, configurable timeout/stall/redirect/User-Agent options, protocol checks, safe filename generation, atomic rename. Native downloads stream through `native_fetch` without the page response cap and use an idle transfer deadline. | libcurl, POSIX `mkstemp`/`fdopen`/sockets, `http` protocol/version/guard helpers, `native`, `protocols`, `url`. |
 | `parser.{h,cpp}`, `parser_internal.h`, `parser_helpers.*`, `parser_controls.cpp` | Parse raw HTML with Lexbor into a `Document`: readable text, byte-offset links/anchors, forms and form controls. Pre-scans forms and IDs for external `form="id"` association, records multiple-select state, caps DOM traversal at 256 levels, and removes control characters from extracted text/attributes. | Lexbor HTML/dom APIs. |
 | `forms.{h,cpp}` | Build form submissions (`FormSubmission` body plus content type) from `Document` controls: URL-encoded, `multipart/form-data`, and `text/plain`; respects disabled controls, radio/checkbox state, single/multiple selects, activated submit buttons, and external form association. | `parser` data types. |
 | `url.{h,cpp}` | Normalize user-entered addresses, resolve relative links (paths, queries, fragments, dot segments), split URL fragments, extract schemes, and percent-encode/decode components. | C++ standard library only. |
 | `normalizer.{h,cpp}` | Clean pipeline text: remove CR/tab and collapse more than two consecutive newlines. | C++ standard library. |
 | `entities.{h,cpp}` | Auxiliary HTML-entity decoding helper. Current browser flow relies on Lexbor's built-in HTML5 entity parsing; this helper is not on the main page path. | Lexbor. |
 | `file_io.{h,cpp}` | `write_file_atomic`: create parent directories, write content to a unique temporary file in the target directory, close it, and rename over the destination; removes temporary files on failure. | POSIX file APIs, `std::filesystem`. |
-| `config.{h,cpp}` | `Config`: load/save and validate settings (`homepage`, `download_dir`, `user_agent`, `history_limit`, `save_history`, `http_version`, `connect_timeout`, `transfer_timeout`, `max_response_mb`, `max_redirects`, `allow_private_addresses`, `theme`, `underline_links`, `status_hints`, `tab_width`, `page_width`) under `$XDG_CONFIG_HOME/bare/config` or `~/.config/bare/config`; writes defaults on first run. | `file_io`. |
+| `config.{h,cpp}` | `Config`: load/save and validate settings (`homepage`, `download_dir`, `user_agent`, `history_limit`, `save_history`, `http_version`, `connect_timeout`, `transfer_timeout`, `max_response_mb`, `max_redirects`, `allow_private_addresses`, protocol family toggles (`enable_ftp`, `enable_sftp`, `enable_gopher`, `enable_gemini`, `enable_spartan`, `enable_finger`, `enable_file`, `enable_smb`), `directory_listing`, `show_hidden_files`, `theme`, `underline_links`, `status_hints`, `tab_width`, `page_width`) under `$XDG_CONFIG_HOME/bare/config` or `~/.config/bare/config`; writes defaults on first run. | `file_io`, `protocols`. |
+| `protocols.h` | Header-only `ProtocolSettings`: protocol-family enable flags, directory-listing/hidden-file flags, and case-insensitive `allows(scheme)` shared by HTTP, download, and config. | standard library. |
 | `bookmarks.{h,cpp}`, `history.{h,cpp}` | In-memory bookmark/history lists backed by line-oriented files under `$XDG_STATE_HOME/bare/` or `~/.local/state/bare/`; history deduplicates, prepends, enforces its limit, and can disable recording. Mutations return status, roll back on save failure, and expose `lastError()`. | `file_io`. |
 | `tui.{h,cpp}` | `Tui` lifecycle: locale setup, ncurses initialization/signal restore, `endwin` on destruction, theme palette application (`default`, `mono`, `green`, `amber`, `ocean`), transient notices. | ncursesw, `Config` theme validation. |
 | `tui_start.cpp` | Start screen with logo, editable URL field, and initial homepage value. | ncursesw, `tui_text`. |
@@ -32,12 +33,22 @@ non-interactive pipeline output.
 
 ## Protocol and security boundaries
 
+- **Protocol enablement** is enforced before transport dispatch in both
+  `HttpClient` and `download_url`: disabled non-HTTP(S) families fail with
+  `protocol disabled: <scheme>`. `setProtocolSettings` also drives the native
+  listing options, while `download_url` rejects disabled schemes before creating
+  a temporary `.part` file. Config defaults keep every released family enabled.
 - **libcurl protocols** (`http`, `https`, `ftp`, `ftps`, `gopher`, `gophers`,
   `sftp`, `scp`) are restricted with `CURLOPT_PROTOCOLS_STR` (or the legacy
-  bitmask fallback). Redirects remain restricted to `http,https` with
-  `CURLOPT_REDIR_PROTOCOLS_STR`. `CURLOPT_OPENSOCKETFUNCTION` validates the
-  destination address before libcurl creates every socket, including redirects
-  and FTP data connections.
+  bitmask fallback) built from the enabled protocol families. Redirects remain
+  restricted to `http,https` with `CURLOPT_REDIR_PROTOCOLS_STR`.
+  `CURLOPT_OPENSOCKETFUNCTION` validates the destination address before libcurl
+  creates every socket, including redirects and FTP data connections.
+- **Directory display controls** apply across response formatting and native
+  clients: `directory_listing=0` prevents FTP listing-to-HTML conversion (raw
+  listing bytes render as plain text) and disables `file://`/SMB directory
+  listings; `show_hidden_files=0` filters dot-prefixed entries while iterating
+  local and SMB directories. Downloads always disable directory listings.
 - **Native protocols** (`gemini`, `spartan`, `finger`) use a shared non-blocking
   connect helper that resolves with `getaddrinfo`, checks each candidate with
   `is_public_sockaddr`, and only connects to allowed addresses. The same guard
@@ -149,7 +160,8 @@ non-interactive pipeline output.
    the error through `lastError()` for TUI notices. Settings edits validate
    input, save to a candidate `Config`, and only commit the in-memory copy on
    success; visual/theme and history options are refreshed immediately, and
-   network options are applied on subsequent loads/downloads.
+   network/protocol/listing options are applied on subsequent loads and
+   downloads (the current page is not re-rendered).
 6. **Pipeline mode**: when stdin or stdout is not a tty, `main` still loads
    `Config` and applies its network options, reads an address, fetches once with
    `HttpClient`, converts the response with `document_from_response`, runs

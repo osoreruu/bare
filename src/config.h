@@ -1,4 +1,5 @@
 #pragma once
+#include "protocols.h"
 #include <string>
 
 struct Config {
@@ -14,6 +15,7 @@ struct Config {
 	int max_response_mb = 32;
 	int max_redirects = 5;
 	bool allow_private_addresses = false;
+	ProtocolSettings protocols;
 	std::string theme = "default";
 	bool underline_links = true;
 	bool status_hints = true;

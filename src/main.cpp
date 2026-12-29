@@ -49,6 +49,7 @@ static void apply_client_config(HttpClient &client, const Config &config) {
 	client.setUserAgent(config.user_agent);
 	client.setMaxRedirects(config.max_redirects);
 	client.setAllowPrivateAddresses(config.allow_private_addresses);
+	client.setProtocolSettings(config.protocols);
 	client.setTimeouts(config.connect_timeout, config.transfer_timeout);
 	client.setMaxResponseBytes(
 		static_cast<size_t>(config.max_response_mb) * 1024U * 1024U);
@@ -102,7 +103,10 @@ static int run(int argc, char **argv) {
 			return 1;
 		}
 		std::string effective = page.effective_url.empty() ? initial_url : page.effective_url;
-		Document doc = document_from_response(page.html, page.content_type, effective);
+		ContentOptions content_options;
+		content_options.directory_listing = config.protocols.directory_listing;
+		Document doc = document_from_response(page.html, page.content_type, effective,
+		                                      content_options);
 		std::string out = normalizer(std::move(doc.text));
 		fwrite(out.data(), 1, out.size(), stdout);
 		fflush(stdout);
@@ -180,7 +184,10 @@ static int run(int argc, char **argv) {
 		if (sensitive_input) {
 			effective = build_get_target(effective, "");
 		}
-		doc = document_from_response(page.html, page.content_type, effective);
+		ContentOptions content_options;
+		content_options.directory_listing = config.protocols.directory_listing;
+		doc = document_from_response(page.html, page.content_type, effective,
+		                             content_options);
 		current_url = effective;
 		fragment = new_fragment;
 		if (!history.add(current_url) && !history.lastError().empty()) {
@@ -219,6 +226,7 @@ static int run(int argc, char **argv) {
 			options.max_redirects = config.max_redirects;
 			options.user_agent = config.user_agent;
 			options.allow_private_addresses = config.allow_private_addresses;
+			options.protocols = config.protocols;
 			DownloadResult download = download_url(target, action.filename,
 			                                       config.http_version, options);
 			if (download.ok) {

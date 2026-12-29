@@ -308,6 +308,14 @@ void testDownload() {
 	                                      dir + "/out.txt", "auto");
 	assert(file_ok.ok);
 	assert(readAll(file_ok.path) == "local file\n");
+	DownloadOptions disabled_download_options;
+	disabled_download_options.protocols.file = false;
+	DownloadResult disabled_file = download_url(
+		"file://" + base + "/source.txt", dir + "/disabled.txt", "auto",
+		disabled_download_options);
+	assert(!disabled_file.ok);
+	assert(disabled_file.error == "protocol disabled: file");
+	assert(!std::filesystem::exists(dir + "/disabled.txt"));
 	DownloadResult file_dir = download_url("file://" + base, dir + "/dirout", "auto");
 	assert(!file_dir.ok);
 	assert(file_dir.error.find("directory") != std::string::npos);
@@ -1157,9 +1165,47 @@ void testContentRendering() {
 		}
 	}
 	assert(ftp_dir && ftp_file);
+	ContentOptions plain_listing;
+	plain_listing.directory_listing = false;
+	Document ftp_plain = document_from_response(
+	    "12-29-26  12:00PM                 1234 file.txt\n",
+	    "", "ftp://example.com/dir/", plain_listing);
+	assert(ftp_plain.links.empty());
+	assert(ftp_plain.text.find("file.txt") != std::string::npos);
 }
 
 void testFileProtocol() {
+	ProtocolSettings protocol_settings;
+	assert(protocol_settings.allows("HTTP"));
+	assert(protocol_settings.allows("FTP"));
+	assert(protocol_settings.allows("SCP"));
+	assert(protocol_settings.allows("GOPHERS"));
+	assert(protocol_settings.allows("gemini"));
+	assert(protocol_settings.allows("Spartan"));
+	assert(protocol_settings.allows("finger"));
+	assert(protocol_settings.allows("file"));
+	assert(protocol_settings.allows("smb"));
+	assert(protocol_settings.allows("unknown"));
+	protocol_settings.ftp = false;
+	protocol_settings.sftp = false;
+	protocol_settings.gopher = false;
+	protocol_settings.gemini = false;
+	protocol_settings.spartan = false;
+	protocol_settings.finger = false;
+	protocol_settings.file = false;
+	protocol_settings.smb = false;
+	assert(!protocol_settings.allows("ftp"));
+	assert(!protocol_settings.allows("FTPS"));
+	assert(!protocol_settings.allows("scp"));
+	assert(!protocol_settings.allows("GOPHER"));
+	assert(!protocol_settings.allows("gemini"));
+	assert(!protocol_settings.allows("spartan"));
+	assert(!protocol_settings.allows("finger"));
+	assert(!protocol_settings.allows("file"));
+	assert(!protocol_settings.allows("smb"));
+	assert(protocol_settings.allows("https"));
+	assert(protocol_settings.allows("dict"));
+
 	std::string dir = tempPath("file_protocol");
 	std::error_code ec;
 	std::filesystem::remove_all(dir, ec);
@@ -1169,6 +1215,7 @@ void testFileProtocol() {
 	writeTextFile(dir + "/doc.gmi", "# Doc\n=> /link Link\n");
 	writeTextFile(dir + "/note.txt", "hello file\n");
 	writeTextFile(dir + "/a b.txt", "space name\n");
+	writeTextFile(dir + "/.hidden.txt", "hidden file\n");
 	writeTextFile(dir + "/img.png", std::string("\x89PNG\r\n\x1a\n\0\0", 10));
 
 	HttpClient client;
@@ -1200,6 +1247,7 @@ void testFileProtocol() {
 	assert(listing.content_type == "text/html");
 	assert(listing.html.find("a%20b.txt") != std::string::npos);
 	assert(listing.html.find("sub/") != std::string::npos);
+	assert(listing.html.find(".hidden.txt") != std::string::npos);
 	Document listing_doc = document_from_response(listing.html, listing.content_type,
 	                                             listing.effective_url);
 	assert(listing_doc.text.find("a b.txt") != std::string::npos);
@@ -1215,6 +1263,41 @@ void testFileProtocol() {
 		}
 	}
 	assert(list_file_link && list_dir_link);
+
+	ProtocolSettings settings;
+	settings.show_hidden_files = false;
+	client.setProtocolSettings(settings);
+	FetchResult hidden_listing = client.get("file://" + dir + "/");
+	assert(hidden_listing.ok);
+	assert(hidden_listing.html.find(".hidden.txt") == std::string::npos);
+	assert(hidden_listing.html.find("sub/") != std::string::npos);
+
+	settings = ProtocolSettings{};
+	settings.directory_listing = false;
+	client.setProtocolSettings(settings);
+	FetchResult no_listing = client.get("file://" + dir + "/");
+	assert(!no_listing.ok);
+	assert(no_listing.error.find("directory") != std::string::npos);
+
+	settings = ProtocolSettings{};
+	settings.file = false;
+	client.setProtocolSettings(settings);
+	FetchResult disabled_file = client.get("file://" + dir + "/note.txt");
+	assert(!disabled_file.ok);
+	assert(disabled_file.error == "protocol disabled: file");
+	settings = ProtocolSettings{};
+	settings.gemini = false;
+	client.setProtocolSettings(settings);
+	FetchResult disabled_gemini = client.get("gemini://example.com/");
+	assert(!disabled_gemini.ok);
+	assert(disabled_gemini.error == "protocol disabled: gemini");
+	settings = ProtocolSettings{};
+	settings.smb = false;
+	client.setProtocolSettings(settings);
+	FetchResult disabled_smb = client.get("smb://127.0.0.1/share/file.txt");
+	assert(!disabled_smb.ok);
+	assert(disabled_smb.error == "protocol disabled: smb");
+	client.setProtocolSettings(ProtocolSettings{});
 
 	FetchResult decoded = client.get("file://" + dir + "/a%20b.txt");
 	assert(decoded.ok);
@@ -1899,6 +1982,10 @@ void testPersistence() {
 		assert(c.homepage == "https://h/");
 		assert(c.http_version == "1.1");
 		assert(c.save_history);
+		assert(c.protocols.ftp && c.protocols.sftp && c.protocols.gopher &&
+		       c.protocols.gemini && c.protocols.spartan && c.protocols.finger &&
+		       c.protocols.file && c.protocols.smb &&
+		       c.protocols.directory_listing && c.protocols.show_hidden_files);
 		c.history_limit = 7;
 		c.save_history = false;
 		assert(c.save());
@@ -1931,6 +2018,16 @@ void testPersistence() {
 			    << "max_redirects=101\n"
 			    << "allow_private_addresses=maybe\n"
 			    << "theme=neon\n"
+			    << "enable_ftp=maybe\n"
+			    << "enable_sftp=maybe\n"
+			    << "enable_gopher=maybe\n"
+			    << "enable_gemini=maybe\n"
+			    << "enable_spartan=maybe\n"
+			    << "enable_finger=maybe\n"
+			    << "enable_file=maybe\n"
+			    << "enable_smb=maybe\n"
+			    << "directory_listing=maybe\n"
+			    << "show_hidden_files=maybe\n"
 			    << "underline_links=maybe\n"
 			    << "status_hints=maybe\n"
 			    << "tab_width=17\n"
@@ -1943,6 +2040,12 @@ void testPersistence() {
 		assert(invalid_config.max_response_mb == 32);
 		assert(invalid_config.max_redirects == 5);
 		assert(!invalid_config.allow_private_addresses);
+		assert(invalid_config.protocols.ftp && invalid_config.protocols.sftp &&
+		       invalid_config.protocols.gopher && invalid_config.protocols.gemini &&
+		       invalid_config.protocols.spartan && invalid_config.protocols.finger &&
+		       invalid_config.protocols.file && invalid_config.protocols.smb &&
+		       invalid_config.protocols.directory_listing &&
+		       invalid_config.protocols.show_hidden_files);
 		assert(invalid_config.theme == "default");
 		assert(invalid_config.underline_links);
 		assert(invalid_config.status_hints);
@@ -1964,6 +2067,16 @@ void testPersistence() {
 			    << "max_response_mb=64\n"
 			    << "max_redirects=0\n"
 			    << "allow_private_addresses=yes\n"
+			    << "enable_ftp=off\n"
+			    << "enable_sftp=false\n"
+			    << "enable_gopher=no\n"
+			    << "enable_gemini=0\n"
+			    << "enable_spartan=off\n"
+			    << "enable_finger=false\n"
+			    << "enable_file=no\n"
+			    << "enable_smb=0\n"
+			    << "directory_listing=off\n"
+			    << "show_hidden_files=false\n"
 			    << "theme=amber\n"
 			    << "underline_links=off\n"
 			    << "status_hints=false\n"
@@ -1977,12 +2090,21 @@ void testPersistence() {
 		assert(loaded_new.max_response_mb == 64);
 		assert(loaded_new.max_redirects == 0);
 		assert(loaded_new.allow_private_addresses);
+		assert(!loaded_new.protocols.ftp && !loaded_new.protocols.sftp &&
+		       !loaded_new.protocols.gopher && !loaded_new.protocols.gemini &&
+		       !loaded_new.protocols.spartan && !loaded_new.protocols.finger &&
+		       !loaded_new.protocols.file && !loaded_new.protocols.smb &&
+		       !loaded_new.protocols.directory_listing &&
+		       !loaded_new.protocols.show_hidden_files);
 		assert(loaded_new.theme == "amber");
 		assert(!loaded_new.underline_links);
 		assert(!loaded_new.status_hints);
 		assert(loaded_new.tab_width == 8);
 		assert(loaded_new.page_width == 80);
 
+		loaded_new.protocols.ftp = true;
+		loaded_new.protocols.gemini = true;
+		loaded_new.protocols.show_hidden_files = true;
 		loaded_new.theme = "ocean";
 		loaded_new.max_redirects = 9;
 		loaded_new.allow_private_addresses = false;
@@ -1994,6 +2116,16 @@ void testPersistence() {
 		assert(full_saved.find("max_response_mb=64\n") != std::string::npos);
 		assert(full_saved.find("max_redirects=9\n") != std::string::npos);
 		assert(full_saved.find("allow_private_addresses=0\n") != std::string::npos);
+		assert(full_saved.find("enable_ftp=1\n") != std::string::npos);
+		assert(full_saved.find("enable_sftp=0\n") != std::string::npos);
+		assert(full_saved.find("enable_gopher=0\n") != std::string::npos);
+		assert(full_saved.find("enable_gemini=1\n") != std::string::npos);
+		assert(full_saved.find("enable_spartan=0\n") != std::string::npos);
+		assert(full_saved.find("enable_finger=0\n") != std::string::npos);
+		assert(full_saved.find("enable_file=0\n") != std::string::npos);
+		assert(full_saved.find("enable_smb=0\n") != std::string::npos);
+		assert(full_saved.find("directory_listing=0\n") != std::string::npos);
+		assert(full_saved.find("show_hidden_files=1\n") != std::string::npos);
 		assert(full_saved.find("theme=ocean\n") != std::string::npos);
 		assert(full_saved.find("underline_links=0\n") != std::string::npos);
 		assert(full_saved.find("status_hints=0\n") != std::string::npos);

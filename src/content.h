@@ -10,6 +10,10 @@ struct ListingEntry {
 	std::string detail;
 };
 
+struct ContentOptions {
+	bool directory_listing = true;
+};
+
 std::string html_escape(const std::string &text);
 std::string directory_listing_html(const std::string &title,
                                    const std::vector<ListingEntry> &entries);
@@ -19,4 +23,5 @@ std::string directory_listing_html(const std::string &title,
 // turned into preformatted documents with clickable links where applicable.
 Document document_from_response(const std::string &body,
                                 const std::string &content_type,
-                                const std::string &url);
+                                const std::string &url,
+                                const ContentOptions &options = {});
