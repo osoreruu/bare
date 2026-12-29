@@ -46,6 +46,7 @@ extractor.
 - **Network customization** in settings: connect/transfer timeouts, redirect limit, response-size cap, custom User-Agent, and opt-in private-network access
 - **Protocol controls** in settings: independently enable/disable FTP(S), SFTP/SCP, Gopher(S), Gemini, Spartan, Finger, `file://`, and SMB; toggle directory listings and hidden files in local/SMB listings
 - **UTF-8 and wide-character TUI** with display-width-aware wrapping and terminal resize handling
+- **Charset decoding** for response bodies: explicit charset in `Content-Type`, HTML/XML meta tags, BOM detection, UTF-8 passthrough, and detection via `uchardet`; non-UTF-8 bodies are converted to UTF-8 for rendering
 - **Start screen** with logo, URL input, and pre-filled homepage
 - **Persistent bookmarks and history** stored under the XDG directories, with rollback and error notices on save failure
 - **History toggle** in settings to stop recording visited pages (incognito-like); existing history is left on disk
@@ -73,16 +74,17 @@ extractor.
 - Downloads use a unique `.part.XXXXXX` temp file, sanitize the suggested name, allow only the supported protocol set, and rename only after success.
 - Config, history, and bookmarks are written atomically via temp files under the XDG directories; failed bookmark/history saves roll back in-memory changes and surface an error notice.
 - TUI renders UTF-8 by display columns and clips long lines without splitting characters.
+- Response bodies that are not valid UTF-8 are decoded using the charset declared in `Content-Type`, `<meta charset>`, an XML encoding declaration, a BOM, or `uchardet`; binary responses with NUL bytes are left untouched.
 
 ## Project Stats
 
 | Metric | Value |
 | --- | --- |
 | Language | C++20 |
-| Source files | 25 `.cpp` modules + 21 `.h` headers (plus `tests/regression.cpp`) |
-| Code size | ~7,700 lines of source (excluding tests) |
+| Source files | 26 `.cpp` modules + 23 `.h` headers (plus `tests/regression.cpp`) |
+| Code size | ~8,000 lines of source (excluding tests) |
 | Parser | Lexbor HTML5 |
-| Networking | libcurl (HTTP/2, HTTP/3, FTP(S), SFTP/SCP, Gopher(S)), OpenSSL, optional libsmbclient |
+| Networking | libcurl (HTTP/2, HTTP/3, FTP(S), SFTP/SCP, Gopher(S)), OpenSSL, optional libsmbclient; ICU (ucnv) and uchardet for charset conversion/detection |
 | Terminal UI | ncursesw with UTF-8 rendering |
 | Platform | Linux |
 | License | GNU GPL v3.0 |
@@ -97,12 +99,14 @@ extractor.
 - OpenSSL development files (`libssl` and `libcrypto`; required for Gemini TLS)
 - `lexbor` development files
 - `ncursesw` development files
+- `libicu` (uc) development files for charset conversion
+- `uchardet` development files for encoding detection
 - Optional: Samba `libsmbclient` development files for `smb://` support
 
 On Arch Linux:
 
 ```sh
-sudo pacman -S --needed base-devel cmake pkgconf curl openssl lexbor ncurses
+sudo pacman -S --needed base-devel cmake pkgconf curl openssl lexbor ncurses icu-uc uchardet
 # Optional SMB support:
 sudo pacman -S --needed smbclient
 ```
@@ -110,7 +114,7 @@ sudo pacman -S --needed smbclient
 On Debian/Ubuntu:
 
 ```sh
-sudo apt install build-essential cmake pkg-config libcurl4-openssl-dev libssl-dev liblexbor-dev libncurses-dev
+sudo apt install build-essential cmake pkg-config libcurl4-openssl-dev libssl-dev liblexbor-dev libncurses-dev libicu-dev uchardet
 # Optional SMB support:
 sudo apt install libsmbclient-dev
 ```

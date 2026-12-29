@@ -1,4 +1,5 @@
 #include "content.h"
+#include "charset.h"
 #include "url.h"
 #include <algorithm>
 #include <cctype>
@@ -536,12 +537,18 @@ std::string directory_listing_html(const std::string &title,
 	return html;
 }
 
-Document document_from_response(const std::string &body,
+Document document_from_response(const std::string &raw_body,
                                 const std::string &content_type,
                                 const std::string &url,
                                 const ContentOptions &options) {
 	std::string scheme = url_scheme(url);
 	std::string mime = baseMimeType(content_type);
+	std::string decoded_body = raw_body;
+	// Binary bodies with NUL bytes are left untouched.
+	if (!isBinaryMime(mime) && raw_body.find('\0') == std::string::npos) {
+		decoded_body = decode_response_body(raw_body, content_type);
+	}
+	const std::string &body = decoded_body;
 
 	if (mime.empty()) {
 		if (scheme == "http" || scheme == "https") {

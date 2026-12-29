@@ -1,5 +1,6 @@
 #undef NDEBUG
 #include "bookmarks.h"
+#include "charset.h"
 #include "config.h"
 #include "content.h"
 #include "download.h"
@@ -1174,6 +1175,35 @@ void testContentRendering() {
 	assert(ftp_plain.text.find("file.txt") != std::string::npos);
 }
 
+void testCharsetDecoding() {
+	std::string latin1 = "\xE9";
+	std::string out = decode_response_body(latin1, "text/plain; charset=ISO-8859-1");
+	assert(out == "\xC3\xA9");
+
+	std::string cp1251_body = "<meta charset=\"windows-1251\">" +
+	                            std::string("\xCF\xF0\xE8\xE2\xE5\xF2", 6);
+	out = decode_response_body(cp1251_body, "");
+	assert(out.find("\u041F\u0440\u0438\u0432\u0435\u0442") != std::string::npos);
+
+	std::string utf16 = std::string("\xFF\xFE", 2) + std::string("H\0i\0", 4);
+	out = decode_response_body(utf16, "");
+	assert(out == "Hi");
+
+	assert(decode_response_body("hello", "") == "hello");
+	assert(decode_response_body("hello", "text/plain; charset=us-ascii") == "hello");
+
+	std::string orig = "hello";
+	assert(decode_response_body(orig, "text/plain; charset=bogus") == orig);
+
+	std::string bin = std::string("P\0N", 3);
+	assert(decode_response_body(bin, "") == bin);
+
+	std::string html_latin1 = "<h1>" + std::string("\xC9", 1) + "</h1>";
+	Document html_doc = document_from_response(
+	    html_latin1, "text/html; charset=ISO-8859-1", "https://example.com/");
+	assert(html_doc.text.find("\u00C9") != std::string::npos);
+}
+
 void testFileProtocol() {
 	ProtocolSettings protocol_settings;
 	assert(protocol_settings.allows("HTTP"));
@@ -2216,6 +2246,7 @@ int main() {
 	testDownload();
 	testHttpAndSecurity();
 	testContentRendering();
+	testCharsetDecoding();
 	testFileProtocol();
 	testGeminiProtocol();
 	testNativeTcpProtocols();
