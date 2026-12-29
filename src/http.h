@@ -17,8 +17,12 @@ struct FetchResult {
 	bool ok = false;
 	long status_code = 0;
 	std::string html;
+	std::string content_type;
 	std::string effective_url;
 	std::string error;
+	bool input_required = false;
+	std::string input_prompt;
+	bool input_sensitive = false;
 };
 
 bool valid_http_version(const std::string &version);

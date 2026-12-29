@@ -1,11 +1,13 @@
 #include "bookmarks.h"
 #include "config.h"
+#include "content.h"
 #include "download.h"
 #include "history.h"
 #include "http.h"
 #include "normalizer.h"
 #include "parser.h"
 #include "tui.h"
+#include "tui_input.h"
 #include "url.h"
 #include <curl/curl.h>
 #include <unistd.h>
@@ -18,6 +20,16 @@ static Document error_document(const std::string &message) {
 	Document doc;
 	doc.text = "Error: " + message + "\n";
 	return doc;
+}
+
+static std::string display_prompt(const std::string &prompt) {
+	std::string shown;
+	for (unsigned char c : prompt) {
+		if (c >= 32 && c != 127 && shown.size() < 120) {
+			shown.push_back(static_cast<char>(c));
+		}
+	}
+	return shown;
 }
 
 static std::string ask_url() {
@@ -79,13 +91,19 @@ static int run(int argc, char **argv) {
 		}
 		std::string initial_url = normalize_input_url(input);
 		FetchResult page = client.get(initial_url);
+		if (page.input_required) {
+			std::string prompt = display_prompt(page.input_prompt);
+			fprintf(stderr, "Error: input required%s%s\n",
+			        prompt.empty() ? "" : ": ", prompt.c_str());
+			return 1;
+		}
 		if (!page.ok) {
 			fprintf(stderr, "Error: %s\n", page.error.c_str());
 			return 1;
 		}
-		// Lexbor уже декодирует HTML-сущности на этапе парсинга.
-		std::string out = parser(page.html.data(), page.html.size());
-		out = normalizer(std::move(out));
+		std::string effective = page.effective_url.empty() ? initial_url : page.effective_url;
+		Document doc = document_from_response(page.html, page.content_type, effective);
+		std::string out = normalizer(std::move(doc.text));
 		fwrite(out.data(), 1, out.size(), stdout);
 		fflush(stdout);
 		return 0;
@@ -115,9 +133,42 @@ static int run(int argc, char **argv) {
 		std::string new_fragment;
 		split_fragment(target, clean_url, new_fragment);
 
-		FetchResult page = post_body != nullptr
-			? client.post(clean_url, *post_body, content_type)
-			: client.get(clean_url);
+		FetchResult page;
+		std::string request_url = clean_url;
+		int input_rounds = 0;
+		bool sensitive_input = false;
+		while (true) {
+			page = post_body != nullptr
+				? client.post(request_url, *post_body, content_type)
+				: client.get(request_url);
+			if (!page.input_required) {
+				break;
+			}
+			if (post_body != nullptr || input_rounds >= 2) {
+				page.ok = false;
+				page.input_required = false;
+				if (page.error.empty()) {
+					page.error = "input required";
+				}
+				break;
+			}
+			sensitive_input = sensitive_input || page.input_sensitive;
+			std::string prompt = display_prompt(page.input_prompt);
+			std::string label = page.input_sensitive
+				? "Password: "
+				: (prompt.empty() ? "Input: " : prompt + ": ");
+			bool cancelled = false;
+			std::string value = tuiPromptInput(label, "", &cancelled, page.input_sensitive);
+			if (cancelled) {
+				page.ok = false;
+				page.input_required = false;
+				page.error = "input cancelled";
+				break;
+			}
+			std::string base = page.effective_url.empty() ? request_url : page.effective_url;
+			request_url = build_get_target(base, url_encode_component(value));
+			++input_rounds;
+		}
 		if (!page.ok) {
 			current_url = target;
 			fragment.clear();
@@ -125,8 +176,12 @@ static int run(int argc, char **argv) {
 			return;
 		}
 
-		doc = parse_document(page.html.data(), page.html.size());
-		current_url = page.effective_url.empty() ? clean_url : page.effective_url;
+		std::string effective = page.effective_url.empty() ? clean_url : page.effective_url;
+		if (sensitive_input) {
+			effective = build_get_target(effective, "");
+		}
+		doc = document_from_response(page.html, page.content_type, effective);
+		current_url = effective;
 		fragment = new_fragment;
 		if (!history.add(current_url) && !history.lastError().empty()) {
 			tui.notify("History not saved: " + history.lastError());

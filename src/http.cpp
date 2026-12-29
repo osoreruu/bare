@@ -1,4 +1,6 @@
 #include "http.h"
+#include "native.h"
+#include "url.h"
 #include <cstdint>
 #include <exception>
 #include <limits>
@@ -202,10 +204,17 @@ void apply_http_protocols(CURL *curl) {
 		return;
 	}
 #if LIBCURL_VERSION_NUM >= 0x075500
-	curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "http,https");
+	curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR,
+	                 "http,https,ftp,ftps,gopher,gophers,sftp,scp");
 	curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
 #else
-	curl_easy_setopt(curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
+	long protocols = CURLPROTO_HTTP | CURLPROTO_HTTPS | CURLPROTO_FTP |
+	                 CURLPROTO_FTPS | CURLPROTO_GOPHER | CURLPROTO_SFTP |
+	                 CURLPROTO_SCP;
+#ifdef CURLPROTO_GOPHERS
+	protocols |= CURLPROTO_GOPHERS;
+#endif
+	curl_easy_setopt(curl, CURLOPT_PROTOCOLS, protocols);
 	curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
 #endif
 }
@@ -289,6 +298,48 @@ void HttpClient::setMaxResponseBytes(size_t bytes) {
 FetchResult HttpClient::perform(const std::string &url, const std::string *body,
                                 const std::string &content_type) {
 	FetchResult result;
+	std::string scheme = url_scheme(url);
+	if (is_native_scheme(scheme)) {
+		if (body != nullptr) {
+			result.error = "POST is not supported for " + scheme + " URLs";
+			return result;
+		}
+		NativeOptions options;
+		options.connect_timeout_seconds = connect_timeout_seconds_;
+		options.transfer_timeout_seconds = transfer_timeout_seconds_;
+		options.max_redirects = max_redirects_;
+		options.user_agent = user_agent_;
+		options.allow_private_addresses = allow_private_addresses_;
+		options.max_response_bytes = max_response_bytes_;
+		bool no_memory = false;
+		NativeResult native = native_fetch(
+			url, options,
+			[&](const char *data, size_t size) {
+				try {
+					result.html.append(data, size);
+					return true;
+				} catch (...) {
+					no_memory = true;
+					return false;
+				}
+			});
+		result.ok = native.ok;
+		result.status_code = native.status_code;
+		result.content_type = native.content_type;
+		result.effective_url = native.effective_url;
+		result.error = native.error;
+		result.input_required = native.input_required;
+		result.input_prompt = native.input_prompt;
+		result.input_sensitive = native.input_sensitive;
+		if (!result.ok && no_memory) {
+			result.error = "out of memory";
+		}
+		return result;
+	}
+	if (body != nullptr && scheme != "http" && scheme != "https") {
+		result.error = "POST is not supported for " + scheme + " URLs";
+		return result;
+	}
 	if (curl_ == nullptr) {
 		result.error = "failed to initialize curl";
 		return result;
@@ -355,6 +406,11 @@ FetchResult HttpClient::perform(const std::string &url, const std::string *body,
 	if (curl_easy_getinfo(curl_, CURLINFO_EFFECTIVE_URL, &effective) == CURLE_OK &&
 	    effective != nullptr) {
 		result.effective_url = effective;
+	}
+	char *content_type_header = nullptr;
+	if (curl_easy_getinfo(curl_, CURLINFO_CONTENT_TYPE, &content_type_header) == CURLE_OK &&
+	    content_type_header != nullptr) {
+		result.content_type = content_type_header;
 	}
 
 	if (guard.blocked) {

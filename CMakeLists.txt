@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(bare VERSION 0.2.3 LANGUAGES CXX)
+project(bare VERSION 0.2.4 LANGUAGES CXX)
 add_executable(bare 
 	src/main.cpp
 	src/parser.cpp
@@ -12,6 +12,8 @@ add_executable(bare
 	src/config.cpp
 	src/history.cpp
 	src/http.cpp
+	src/native.cpp
+	src/content.cpp
 	src/file_io.cpp
 	src/forms.cpp
 	src/parser_helpers.cpp
@@ -29,15 +31,23 @@ target_compile_features(bare PRIVATE cxx_std_20)
 
 find_package(PkgConfig REQUIRED)
 find_package(CURL REQUIRED)
+find_package(OpenSSL REQUIRED)
 
 pkg_check_modules(LEXBOR REQUIRED IMPORTED_TARGET lexbor)
 pkg_check_modules(NCURSESW REQUIRED IMPORTED_TARGET ncursesw)
+pkg_check_modules(SMBCLIENT QUIET IMPORTED_TARGET smbclient)
 
 target_link_libraries(bare PRIVATE 
 	CURL::libcurl
+	OpenSSL::SSL
+	OpenSSL::Crypto
 	PkgConfig::LEXBOR
 	PkgConfig::NCURSESW
 )
+if(SMBCLIENT_FOUND)
+	target_compile_definitions(bare PRIVATE BARE_HAVE_SMB=1)
+	target_link_libraries(bare PRIVATE PkgConfig::SMBCLIENT)
+endif()
 
 option(BARE_BUILD_TESTS "Build regression tests" OFF)
 if(BARE_BUILD_TESTS)
@@ -52,6 +62,8 @@ if(BARE_BUILD_TESTS)
 		src/file_io.cpp
 		src/history.cpp
 		src/http.cpp
+		src/native.cpp
+		src/content.cpp
 		src/parser.cpp
 		src/parser_controls.cpp
 		src/parser_helpers.cpp
@@ -63,8 +75,14 @@ if(BARE_BUILD_TESTS)
 	target_compile_features(bare_regression PRIVATE cxx_std_20)
 	target_link_libraries(bare_regression PRIVATE
 		CURL::libcurl
+		OpenSSL::SSL
+		OpenSSL::Crypto
 		PkgConfig::LEXBOR
 		Threads::Threads
 	)
+	if(SMBCLIENT_FOUND)
+		target_compile_definitions(bare_regression PRIVATE BARE_HAVE_SMB=1)
+		target_link_libraries(bare_regression PRIVATE PkgConfig::SMBCLIENT)
+	endif()
 	add_test(NAME bare_regression COMMAND bare_regression)
 endif()

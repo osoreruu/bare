@@ -7,7 +7,7 @@
 ![Language](https://img.shields.io/badge/language-C%2B%2B20-orange)
 ![Platform](https://img.shields.io/badge/platform-Linux-lightgrey)
 ![Build](https://img.shields.io/badge/build-CMake-064F8C)
-![Dependencies](https://img.shields.io/badge/deps-libcurl%20%7C%20lexbor%20%7C%20ncursesw-green)
+![Dependencies](https://img.shields.io/badge/deps-libcurl%20%7C%20OpenSSL%20%7C%20lexbor%20%7C%20ncursesw-green)
 
 </div>
 
@@ -19,9 +19,11 @@ downloads, and persistent settings, while staying small enough to build from a
 handful of C++ source files.
 
 The browser uses **Lexbor** for spec-compliant HTML5 parsing and entity
-decoding, **libcurl** for networking, and **ncursesw** for wide-character UTF-8
-rendering. It works both as an interactive full-screen TUI and as a plain
-pipeline-friendly HTML-to-text converter.
+decoding, **libcurl** for HTTP(S)/FTP(S)/SFTP/SCP/Gopher(S), **OpenSSL** for
+native Gemini TLS, and **ncursesw** for wide-character UTF-8 rendering. Optional
+**libsmbclient** support enables SMB/CIFS browsing. It works both as an
+interactive full-screen TUI and as a plain pipeline-friendly text browser and
+extractor.
 
 ## Features
 
@@ -29,6 +31,15 @@ pipeline-friendly HTML-to-text converter.
 - **Readable text rendering** for headings, paragraphs, lists, tables, `<pre>` blocks, `<img alt>`, and common block elements
 - **Link navigation** with external and internal `#fragment` anchors
 - **Form support** for GET and POST with `application/x-www-form-urlencoded`, `multipart/form-data`, and `text/plain`; text fields, passwords, textareas, checkboxes, radio buttons, single/multiple selects, buttons, hidden and disabled controls, and external `form="id"` association
+- **Multi-protocol browsing**: `http://`, `https://`, `ftp://`, `ftps://`,
+  `sftp://`, `scp://`, `gopher://`, `gophers://`, `gemini://`, `spartan://`,
+  `finger://`, `file://` (local files and directories), and optional `smb://`
+- **Protocol-aware rendering**: HTML through Lexbor, gemtext and Spartan text
+  with clickable links, Gopher menus, FTP/file/SMB directory listings, plain
+  text, and binary-content placeholders
+- **Gemini prompts**: `10` input and masked `11` sensitive-input prompts become
+  URL-encoded query submissions in the TUI; pipeline mode reports that input is
+  required
 - **Session cookies** handled by a persistent libcurl handle
 - **HTTP protocol selection** in settings: auto, HTTP/0.9, 1.0, 1.1, 2 (TCP), and 3 (UDP/QUIC)
 - **Visual customization** in settings: themes (`default`, `mono`, `green`, `amber`, `ocean`), link underlines, status-bar hints, tab width, and centered page width
@@ -38,22 +49,26 @@ pipeline-friendly HTML-to-text converter.
 - **Persistent bookmarks and history** stored under the XDG directories, with rollback and error notices on save failure
 - **History toggle** in settings to stop recording visited pages (incognito-like); existing history is left on disk
 - **Scrollable in-app settings editor** (`o`) for browsing, privacy, network, and visual options with validation
-- **File downloads** (`d`/`D`) with streaming `.part` files and atomic rename
+- **File downloads** (`d`/`D`) for HTML, libcurl-backed, native, and `file://`
+  resources with streaming `.part` files and atomic rename
 - **Atomic state writes** for config, bookmarks, and history via temporary files
 - **Non-interactive pipeline mode** for scripted HTML-to-text extraction
 - **Modular codebase** split into parser, URL, HTTP, forms, TUI, and storage modules
 
 ## Hardening and correctness
 
-- Networking accepts only `http` and `https` for requests and redirects; responses are capped at 32 MiB by default (`max_response_mb`).
+- libcurl-backed requests allow only `http`, `https`, `ftp`, `ftps`, `gopher`, `gophers`, `sftp`, and `scp`; libcurl redirects remain restricted to `http` and `https`. Responses are capped at 32 MiB by default (`max_response_mb`).
+- Native `gemini://` requires TLS certificate and hostname/IP verification (TLS 1.2+, system trust store, SNI); certificate failures are errors with no opt-out. Gemini redirects must stay on `gemini://`; Spartan redirects must stay on the same scheme, host, and effective port.
 - HTTP requests treat any final non-2xx status (for example 404 or 500) as an error, including after redirects; downloads also report HTTP status failures.
-- SSRF protection rejects non-global destination addresses (loopback, private, link-local/metadata, CGNAT, multicast, IPv4-mapped, and similar IPv6 ranges) before a socket is opened, for page loads, redirects, and downloads. Local/private addresses are blocked by default; `allow_private_addresses=1` is an explicit opt-in for local network browsing.
+- SSRF protection rejects non-global destination addresses (loopback, private, link-local/metadata, CGNAT, multicast, IPv4-mapped, and similar IPv6 ranges) before a socket is opened, for page loads, redirects, and downloads across libcurl and native protocols. Local/private addresses are blocked by default; `allow_private_addresses=1` is an explicit opt-in for local network browsing. SMB pre-resolves all host addresses and checks them before libsmbclient connects (see limitations in `ARCHITECTURE.md`).
+- `file://` accepts only local hosts (`file:///path` or `file://localhost/path`), rejects userinfo and ports, and reads only regular files or directory listings. Directory URLs cannot be downloaded as files.
+- Native downloads use an idle transfer timeout while curl downloads keep the low-speed timeout; both finish through a unique temporary file and atomic rename. `smb://` requires a build with `BARE_HAVE_SMB`/libsmbclient and otherwise reports that SMB support is unavailable.
 - Page fetches default to a 30 s total timeout and 10 s connect timeout; downloads allow large files but default to aborting after 30 s below 1 byte/sec. Both are configurable with `connect_timeout` and `transfer_timeout`.
 - Control and ANSI escape bytes are stripped from page text, attributes, form labels, and `textarea`.
 - Parsing recurses only 256 DOM levels deep; `parseSize` rejects malformed values and guards overflow.
 - URL resolution follows RFC dot-segment removal, preserves trailing slashes, and replaces form GET queries.
 - `button type="button"` does not submit a form; password prompts mask input.
-- Downloads use a unique `.part.XXXXXX` temp file, sanitize the suggested name, reject non-HTTP(S) protocols, and rename only after success.
+- Downloads use a unique `.part.XXXXXX` temp file, sanitize the suggested name, allow only the supported protocol set, and rename only after success.
 - Config, history, and bookmarks are written atomically via temp files under the XDG directories; failed bookmark/history saves roll back in-memory changes and surface an error notice.
 - TUI renders UTF-8 by display columns and clips long lines without splitting characters.
 
@@ -62,10 +77,10 @@ pipeline-friendly HTML-to-text converter.
 | Metric | Value |
 | --- | --- |
 | Language | C++20 |
-| Source files | 23 `.cpp` modules + 19 `.h` headers (plus `tests/regression.cpp`) |
-| Code size | ~5,300 lines of source (excluding tests) |
+| Source files | 25 `.cpp` modules + 21 `.h` headers (plus `tests/regression.cpp`) |
+| Code size | ~7,700 lines of source (excluding tests) |
 | Parser | Lexbor HTML5 |
-| Networking | libcurl with HTTP/2 and HTTP/3 support |
+| Networking | libcurl (HTTP/2, HTTP/3, FTP(S), SFTP/SCP, Gopher(S)), OpenSSL, optional libsmbclient |
 | Terminal UI | ncursesw with UTF-8 rendering |
 | Platform | Linux |
 | License | GNU GPL v3.0 |
@@ -77,19 +92,25 @@ pipeline-friendly HTML-to-text converter.
 - A C++20 compiler (GCC 10+ or Clang 12+)
 - `pkg-config`
 - `libcurl` development files
+- OpenSSL development files (`libssl` and `libcrypto`; required for Gemini TLS)
 - `lexbor` development files
 - `ncursesw` development files
+- Optional: Samba `libsmbclient` development files for `smb://` support
 
 On Arch Linux:
 
 ```sh
-sudo pacman -S --needed base-devel cmake pkgconf curl lexbor ncurses
+sudo pacman -S --needed base-devel cmake pkgconf curl openssl lexbor ncurses
+# Optional SMB support:
+sudo pacman -S --needed smbclient
 ```
 
 On Debian/Ubuntu:
 
 ```sh
-sudo apt install build-essential cmake pkg-config libcurl4-openssl-dev liblexbor-dev libncurses-dev
+sudo apt install build-essential cmake pkg-config libcurl4-openssl-dev libssl-dev liblexbor-dev libncurses-dev
+# Optional SMB support:
+sudo apt install libsmbclient-dev
 ```
 
 ## Build
@@ -109,7 +130,7 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-The regression test suite spins up local loopback servers to verify HTTP status handling, SSRF blocking, timeouts, response-size limits, redirect limits, custom User-Agent propagation, POST headers/bodies, download cleanup, config parsing/saving, layout tabbing/wrapping, plus parser/form/URL/persistence coverage.
+The regression test suite spins up local loopback servers to verify HTTP status handling, SSRF blocking, timeouts, response-size limits, redirect limits, custom User-Agent propagation, POST headers/bodies, download cleanup, config parsing/saving, layout tabbing/wrapping, plus parser/form/URL/persistence coverage. Protocol fixtures cover TLS-verified Gemini (redirects, input prompts, certificate rejection, binary and slow-download handling), Spartan, Finger, Gopher, FTP, local `file://` files/directories, native download cleanup, and `smb://` preflight/optional-build behavior.
 
 For a local test build without installing:
 
@@ -141,7 +162,27 @@ When stdin or stdout is not a TTY, `bare` prints normalized plain text:
 ./build/bare https://example.com > page.txt
 ```
 
-This mode runs the HTML parser and normalizer and exits without starting ncurses.
+This mode runs the response formatter (`document_from_response`) and normalizer
+and exits without starting ncurses. Supported schemes work in pipeline mode too;
+Gemini prompts report `input required` because no interactive answer is
+available.
+
+### Supported protocols
+
+| Scheme | Transport | Notes |
+| --- | --- | --- |
+| `http`, `https` | libcurl | Redirects limited to HTTP(S); cookies and forms supported |
+| `ftp`, `ftps` | libcurl | Files and directory listings; redirects limited to HTTP(S) |
+| `sftp`, `scp` | libcurl/libssh2 | Remote files; use `user@host` in the URL and SSH keys/agent |
+| `gopher`, `gophers` | libcurl | Menus, text, and binary placeholders |
+| `gemini` | Native OpenSSL | TLS verification required; `10`/`11` input prompts in the TUI |
+| `spartan`, `finger` | Native TCP | Gemtext/text rendering; Spartan same-host redirects |
+| `file` | Native local I/O | Local regular files and directory listings only |
+| `smb` | Optional libsmbclient | `smb://[domain;]user:password@host/share/path`; requires a build with SMB support |
+
+Settings for private-network access, timeouts, redirect limits, User-Agent, and
+response-size limits apply across the applicable protocols. `file://` never
+opens a network socket.
 
 ## Keybindings
 
@@ -207,11 +248,13 @@ src/
 ├── parser_helpers.cpp    DOM and attribute helpers
 ├── normalizer.cpp        whitespace and line normalization
 ├── entities.cpp          HTML entity helper utilities
-├── http.cpp              libcurl transport and HTTP version selection
+├── http.cpp              libcurl transport, protocol allowlist, native dispatch
+├── native.cpp            native Gemini/Spartan/Finger/file/SMB clients and SSRF checks
+├── content.cpp           response MIME handling and protocol-to-HTML formatting
 ├── forms.cpp             form encoding and submission bodies
 ├── file_io.cpp           atomic temp-file writer for state files
-├── url.cpp               URL normalization and resolution
-├── download.cpp          streaming downloads and atomic file writes
+├── url.cpp               URL normalization, resolution, and percent encoding
+├── download.cpp          curl/native streaming downloads and atomic file writes
 ├── config.cpp            persisted configuration and option parsing
 ├── history.cpp           persisted navigation history
 ├── bookmarks.cpp         persisted bookmarks

@@ -1,5 +1,7 @@
 #include "download.h"
 #include "http.h"
+#include "native.h"
+#include "url.h"
 #include <curl/curl.h>
 #include <cctype>
 #include <cerrno>
@@ -174,14 +176,6 @@ DownloadResult download_url(const std::string &url, const std::string &destinati
 		return result;
 	}
 
-	CURL *curl = curl_easy_init();
-	if (curl == nullptr) {
-		std::fclose(context.file);
-		std::remove(temporary.c_str());
-		result.error = "failed to initialize curl";
-		return result;
-	}
-
 	long connect_timeout = options.connect_timeout_seconds > 0
 		? options.connect_timeout_seconds
 		: default_connect_timeout_seconds;
@@ -199,6 +193,62 @@ DownloadResult download_url(const std::string &url, const std::string &destinati
 	}
 	if (user_agent.empty()) {
 		user_agent = default_user_agent;
+	}
+
+	std::string scheme = url_scheme(url);
+	if (is_native_scheme(scheme)) {
+		NativeOptions native_options;
+		native_options.connect_timeout_seconds = connect_timeout;
+		native_options.transfer_timeout_seconds = low_speed_time;
+		native_options.max_redirects = max_redirects;
+		native_options.user_agent = user_agent;
+		native_options.allow_private_addresses = options.allow_private_addresses;
+		native_options.directory_listing = false;
+		native_options.idle_timeout = true;
+		native_options.max_response_bytes = 0;
+		bool write_failed = false;
+		NativeResult native = native_fetch(
+			url, native_options,
+			[&](const char *data, size_t size) {
+				if (size == 0) {
+					return true;
+				}
+				if (std::fwrite(data, 1, size, context.file) != size) {
+					write_failed = true;
+					return false;
+				}
+				return true;
+			});
+		if (std::fclose(context.file) != 0) {
+			context.failed = true;
+		}
+		if (!native.ok) {
+			std::remove(temporary.c_str());
+			result.error = native.error.empty() ? "download failed" : native.error;
+			return result;
+		}
+		if (write_failed || context.failed) {
+			std::remove(temporary.c_str());
+			result.error = "write error";
+			return result;
+		}
+		std::filesystem::rename(temporary, target, fs_error);
+		if (fs_error) {
+			std::remove(temporary.c_str());
+			result.error = fs_error.message();
+			return result;
+		}
+		result.ok = true;
+		result.path = target.string();
+		return result;
+	}
+
+	CURL *curl = curl_easy_init();
+	if (curl == nullptr) {
+		std::fclose(context.file);
+		std::remove(temporary.c_str());
+		result.error = "failed to initialize curl";
+		return result;
 	}
 
 	curl_easy_setopt(curl, CURLOPT_URL, url.c_str());

@@ -217,3 +217,66 @@ std::string resolve_url(const std::string &base, const std::string &href) {
 
 	return origin + resolved + target_query_part + fragment;
 }
+
+std::string url_scheme(const std::string &url) {
+	size_t colon = url.find(':');
+	if (colon == std::string::npos || colon == 0) {
+		return {};
+	}
+	std::string scheme = url.substr(0, colon);
+	for (char &c : scheme) {
+		if (c >= 'A' && c <= 'Z') {
+			c = static_cast<char>(c - 'A' + 'a');
+		}
+	}
+	return scheme;
+}
+
+std::string url_encode_component(const std::string &value, bool preserve_slash) {
+	static const char hex[] = "0123456789ABCDEF";
+	std::string result;
+	result.reserve(value.size() * 3);
+	for (unsigned char c : value) {
+		if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+		    (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~' ||
+		    (preserve_slash && c == '/')) {
+			result.push_back(static_cast<char>(c));
+		} else {
+			result.push_back('%');
+			result.push_back(hex[c >> 4]);
+			result.push_back(hex[c & 0x0F]);
+		}
+	}
+	return result;
+}
+
+static int hex_digit(char c) {
+	if (c >= '0' && c <= '9') {
+		return c - '0';
+	}
+	if (c >= 'a' && c <= 'f') {
+		return c - 'a' + 10;
+	}
+	if (c >= 'A' && c <= 'F') {
+		return c - 'A' + 10;
+	}
+	return -1;
+}
+
+std::string url_decode(const std::string &value) {
+	std::string result;
+	result.reserve(value.size());
+	for (size_t i = 0; i < value.size(); ++i) {
+		if (value[i] == '%' && i + 2 < value.size()) {
+			int high = hex_digit(value[i + 1]);
+			int low = hex_digit(value[i + 2]);
+			if (high >= 0 && low >= 0) {
+				result.push_back(static_cast<char>((high << 4) | low));
+				i += 2;
+				continue;
+			}
+		}
+		result.push_back(value[i]);
+	}
+	return result;
+}

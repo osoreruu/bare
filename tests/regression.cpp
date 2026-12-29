@@ -1,6 +1,7 @@
 #undef NDEBUG
 #include "bookmarks.h"
 #include "config.h"
+#include "content.h"
 #include "download.h"
 #include "file_io.h"
 #include "forms.h"
@@ -22,10 +23,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <netinet/in.h>
+#include <openssl/ssl.h>
 #include <poll.h>
 #include <string>
 #include <sys/socket.h>
@@ -45,6 +48,8 @@ std::string readAll(const std::string &path) {
 	std::ifstream in(path);
 	return std::string((std::istreambuf_iterator<char>(in)), {});
 }
+
+void writeTextFile(const std::string &path, const std::string &data);
 
 Document parse(const std::string &html) {
 	return parse_document(html.data(), html.size());
@@ -202,6 +207,14 @@ void testUrl() {
 	assert(normalize_input_url("example.com:8080/path") == "https://example.com:8080/path");
 	assert(normalize_input_url("  example.com/x  ") == "https://example.com/x");
 	assert(normalize_input_url("ftp://example.com/x") == "ftp://example.com/x");
+	assert(url_scheme("GEMINI://host/x") == "gemini");
+	assert(url_encode_component("a b/c") == "a%20b%2Fc");
+	assert(url_encode_component("a b/c", true) == "a%20b/c");
+	assert(url_decode("a%20b%2Fc%zz") == "a b/c%zz");
+	assert(resolve_url("gemini://host:1965/dir/page", "next") ==
+	       "gemini://host:1965/dir/next");
+	assert(resolve_url("smb://user@host/share/file", "../other") ==
+	       "smb://user@host/other");
 }
 
 void testTuiText() {
@@ -286,15 +299,36 @@ void testDownload() {
 	std::error_code ec;
 	std::filesystem::remove_all(dir, ec);
 	std::filesystem::create_directories(dir);
-	DownloadResult r = download_url("file:///etc/hostname", dir + "/out.txt", "auto");
-	assert(!r.ok);
-	assert(r.error.find("Unsupported protocol") != std::string::npos);
+	std::string base = tempPath("dl_regression_base");
+	std::filesystem::remove_all(base, ec);
+	std::filesystem::create_directories(base);
+	std::filesystem::create_directories(dir);
+	writeTextFile(base + "/source.txt", "local file\n");
+	DownloadResult file_ok = download_url("file://" + base + "/source.txt",
+	                                      dir + "/out.txt", "auto");
+	assert(file_ok.ok);
+	assert(readAll(file_ok.path) == "local file\n");
+	DownloadResult file_dir = download_url("file://" + base, dir + "/dirout", "auto");
+	assert(!file_dir.ok);
+	assert(file_dir.error.find("directory") != std::string::npos);
+	assert(!std::filesystem::exists(dir + "/dirout"));
+	DownloadResult file_missing = download_url("file://" + base + "/missing",
+	                                           dir + "/missing.txt", "auto");
+	assert(!file_missing.ok);
+	assert(file_missing.error.find("not found") != std::string::npos);
+	assert(!std::filesystem::exists(dir + "/missing.txt"));
+	DownloadResult unsupported = download_url("dict://127.0.0.1:1/x",
+	                                          dir + "/unsupported");
+	assert(!unsupported.ok);
+	assert(!unsupported.error.empty());
+	assert(!std::filesystem::exists(dir + "/unsupported"));
 	int count = 0;
 	for (const auto &entry : std::filesystem::directory_iterator(dir)) {
-		(void)entry;
+		assert(entry.path().filename().string().find(".part") == std::string::npos);
 		++count;
 	}
-	assert(count == 0);
+	assert(count == 1);
+	std::filesystem::remove_all(base, ec);
 	std::filesystem::remove_all(dir, ec);
 }
 
@@ -512,6 +546,306 @@ private:
 			::close(client);
 		}
 	}
+};
+
+void writeTextFile(const std::string &path, const std::string &data) {
+	std::ofstream output(path, std::ios::binary);
+	output.write(data.data(), static_cast<std::streamsize>(data.size()));
+	assert(output.good());
+}
+
+bool sendAllFd(int fd, const std::string &data) {
+	size_t offset = 0;
+	while (offset < data.size()) {
+		ssize_t written = ::send(fd, data.data() + offset, data.size() - offset,
+		                         MSG_NOSIGNAL);
+		if (written < 0) {
+			if (errno == EINTR) {
+				continue;
+			}
+			return false;
+		}
+		if (written == 0) {
+			return false;
+		}
+		offset += static_cast<size_t>(written);
+	}
+	return true;
+}
+
+class MiniTcpServer {
+public:
+	explicit MiniTcpServer(std::function<void(int)> handler)
+		: handler_(std::move(handler)) {
+		listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+		assert(listen_fd_ >= 0);
+		int reuse = 1;
+		::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+		struct sockaddr_in address{};
+		address.sin_family = AF_INET;
+		address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		address.sin_port = 0;
+		assert(::bind(listen_fd_, reinterpret_cast<struct sockaddr *>(&address),
+		              sizeof(address)) == 0);
+		assert(::listen(listen_fd_, 8) == 0);
+		socklen_t length = sizeof(address);
+		assert(::getsockname(listen_fd_, reinterpret_cast<struct sockaddr *>(&address),
+		                     &length) == 0);
+		port_ = ntohs(address.sin_port);
+		thread_ = std::thread([this]() { run(); });
+	}
+
+	~MiniTcpServer() {
+		stop_.store(true);
+		if (thread_.joinable()) {
+			thread_.join();
+		}
+		if (listen_fd_ >= 0) {
+			::close(listen_fd_);
+		}
+	}
+
+	int port() const {
+		return port_;
+	}
+
+	int acceptedCount() const {
+		return accepted_.load();
+	}
+
+private:
+	void run() {
+		while (!stop_.load()) {
+			struct pollfd pfd{listen_fd_, POLLIN, 0};
+			int ready = ::poll(&pfd, 1, 50);
+			if (ready <= 0) {
+				continue;
+			}
+			int client = ::accept(listen_fd_, nullptr, nullptr);
+			if (client < 0) {
+				continue;
+			}
+			++accepted_;
+			struct timeval timeout{2, 0};
+			::setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+			::setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+			handler_(client);
+			::close(client);
+		}
+	}
+
+	std::function<void(int)> handler_;
+	int listen_fd_ = -1;
+	int port_ = 0;
+	std::atomic<bool> stop_{false};
+	std::atomic<int> accepted_{0};
+	std::thread thread_;
+};
+
+std::string readSocketUntil(int fd, char delimiter, size_t limit = 65536) {
+	std::string result;
+	while (result.find(delimiter) == std::string::npos && result.size() < limit) {
+		char buffer[1024];
+		ssize_t count = ::recv(fd, buffer, sizeof(buffer), 0);
+		if (count <= 0) {
+			break;
+		}
+		result.append(buffer, static_cast<size_t>(count));
+	}
+	return result;
+}
+
+std::string decodePercentText(const std::string &text) {
+	std::string result;
+	for (size_t i = 0; i < text.size(); ++i) {
+		if (text[i] == '%' && i + 2 < text.size()) {
+			auto digit = [](char c) -> int {
+				if (c >= '0' && c <= '9') return c - '0';
+				if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+				if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+				return -1;
+			};
+			int high = digit(text[i + 1]);
+			int low = digit(text[i + 2]);
+			if (high >= 0 && low >= 0) {
+				result.push_back(static_cast<char>((high << 4) | low));
+				i += 2;
+				continue;
+			}
+		}
+		result.push_back(text[i]);
+	}
+	return result;
+}
+
+class MiniGeminiServer {
+public:
+	MiniGeminiServer(const std::string &cert_path, const std::string &key_path) {
+		ctx_ = SSL_CTX_new(TLS_server_method());
+		assert(ctx_ != nullptr);
+		assert(SSL_CTX_use_certificate_file(ctx_, cert_path.c_str(), SSL_FILETYPE_PEM) == 1);
+		assert(SSL_CTX_use_PrivateKey_file(ctx_, key_path.c_str(), SSL_FILETYPE_PEM) == 1);
+		listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+		assert(listen_fd_ >= 0);
+		int reuse = 1;
+		::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+		struct sockaddr_in address{};
+		address.sin_family = AF_INET;
+		address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		address.sin_port = 0;
+		assert(::bind(listen_fd_, reinterpret_cast<struct sockaddr *>(&address),
+		              sizeof(address)) == 0);
+		assert(::listen(listen_fd_, 8) == 0);
+		socklen_t length = sizeof(address);
+		assert(::getsockname(listen_fd_, reinterpret_cast<struct sockaddr *>(&address),
+		                     &length) == 0);
+		port_ = ntohs(address.sin_port);
+		thread_ = std::thread([this]() { run(); });
+	}
+
+	~MiniGeminiServer() {
+		stop_.store(true);
+		if (thread_.joinable()) {
+			thread_.join();
+		}
+		if (listen_fd_ >= 0) {
+			::close(listen_fd_);
+		}
+		if (ctx_ != nullptr) {
+			SSL_CTX_free(ctx_);
+		}
+	}
+
+	int port() const {
+		return port_;
+	}
+
+	int acceptedCount() const {
+		return accepted_.load();
+	}
+
+	std::string lastRequest() {
+		std::lock_guard<std::mutex> lock(mutex_);
+		return last_request_;
+	}
+
+private:
+	void sendSsl(SSL *ssl, const std::string &data) {
+		size_t offset = 0;
+		while (offset < data.size()) {
+			int written = SSL_write(ssl, data.data() + offset,
+			                        static_cast<int>(data.size() - offset));
+			if (written <= 0) {
+				return;
+			}
+			offset += static_cast<size_t>(written);
+		}
+	}
+
+	void handle(int fd) {
+		SSL *ssl = SSL_new(ctx_);
+		if (ssl == nullptr) {
+			return;
+		}
+		SSL_set_fd(ssl, fd);
+		if (SSL_accept(ssl) != 1) {
+			SSL_free(ssl);
+			return;
+		}
+		std::string request;
+		while (request.find('\n') == std::string::npos && request.size() < 4096) {
+			char buffer[1024];
+			int count = SSL_read(ssl, buffer, sizeof(buffer));
+			if (count <= 0) {
+				break;
+			}
+			request.append(buffer, static_cast<size_t>(count));
+		}
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			last_request_ = request;
+		}
+		std::string line = request.substr(0, request.find('\n'));
+		if (!line.empty() && line.back() == '\r') {
+			line.pop_back();
+		}
+		std::string path = "/";
+		size_t scheme = line.find("://");
+		if (scheme != std::string::npos) {
+			size_t slash = line.find('/', scheme + 3);
+			if (slash != std::string::npos) {
+				path = line.substr(slash);
+			}
+		}
+		std::string response;
+		if (path.rfind("/hello", 0) == 0) {
+			response = "20 text/gemini\r\n# Gemini Hello\n=> /next Next page\n";
+		} else if (path.rfind("/next", 0) == 0) {
+			response = "20 text/plain\r\nplain gemini\n";
+		} else if (path.rfind("/redirect", 0) == 0) {
+			response = "30 /hello\r\n";
+		} else if (path.rfind("/loop", 0) == 0) {
+			response = "30 /loop\r\n";
+		} else if (path.rfind("/input", 0) == 0) {
+			size_t question = path.find('?');
+			if (question == std::string::npos) {
+				response = "10 Enter name\r\n";
+			} else {
+				response = "20 text/plain\r\nHello " +
+				           decodePercentText(path.substr(question + 1)) + "\r\n";
+			}
+		} else if (path.rfind("/secret", 0) == 0) {
+			response = "11 Password\r\n";
+		} else if (path.rfind("/error", 0) == 0) {
+			response = "51 Not found\r\n";
+		} else if (path.rfind("/large", 0) == 0) {
+			response = "20 text/plain\r\n123456";
+		} else if (path.rfind("/slow", 0) == 0) {
+			sendSsl(ssl, "20 text/plain\r\n");
+			for (int i = 0; i < 5; ++i) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(250));
+				sendSsl(ssl, "x");
+			}
+			SSL_free(ssl);
+			return;
+		} else if (path.rfind("/binary", 0) == 0) {
+			std::string body("\x89PNG\r\n\x1a\n\0\0", 10);
+			response = "20 image/png\r\n" + body;
+		} else {
+			response = "20 text/plain\r\nfallback\r\n";
+		}
+		sendSsl(ssl, response);
+		SSL_free(ssl);
+	}
+
+	void run() {
+		while (!stop_.load()) {
+			struct pollfd pfd{listen_fd_, POLLIN, 0};
+			int ready = ::poll(&pfd, 1, 50);
+			if (ready <= 0) {
+				continue;
+			}
+			int client = ::accept(listen_fd_, nullptr, nullptr);
+			if (client < 0) {
+				continue;
+			}
+			++accepted_;
+			struct timeval timeout{2, 0};
+			::setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+			::setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+			handle(client);
+			::close(client);
+		}
+	}
+
+	SSL_CTX *ctx_ = nullptr;
+	int listen_fd_ = -1;
+	int port_ = 0;
+	std::atomic<bool> stop_{false};
+	std::atomic<int> accepted_{0};
+	std::thread thread_;
+	std::mutex mutex_;
+	std::string last_request_;
 };
 
 bool publicIPv4(const char *text) {
@@ -742,6 +1076,755 @@ void testHttpAndSecurity() {
 		}
 		std::filesystem::remove_all(dir, ec);
 	}
+}
+
+void testContentRendering() {
+	Document gem = document_from_response(
+		"# Heading\n=> /next Next page\n* item\n```\n<code> & stuff\n```\n",
+		"text/gemini", "gemini://example.com/dir/page");
+	assert(gem.text.find("Heading") != std::string::npos);
+	assert(gem.text.find("Next page") != std::string::npos);
+	assert(gem.text.find("<code> & stuff") != std::string::npos);
+	bool gem_link = false;
+	for (const Link &link : gem.links) {
+		if (link.href == "/next") {
+			gem_link = true;
+		}
+	}
+	assert(gem_link);
+
+	Document plain = document_from_response("a < b & c", "text/plain",
+	                                        "https://example.com/note.txt");
+	assert(plain.text.find("a < b & c") != std::string::npos);
+
+	Document binary = document_from_response(std::string("PNG\0data", 8),
+	                                         "image/png",
+	                                         "https://example.com/image.png");
+	assert(binary.text.find("Unsupported content") != std::string::npos);
+	assert(binary.text.find("image/png") != std::string::npos);
+
+	Document spartan = document_from_response("# Spartan\n=: /submit Send\n",
+	                                          "text/gemini",
+	                                          "spartan://example.com/");
+	assert(spartan.text.find("Spartan") != std::string::npos);
+	bool spartan_link = false;
+	for (const Link &link : spartan.links) {
+		if (link.href == "/submit") {
+			spartan_link = true;
+		}
+	}
+	assert(spartan_link);
+
+	Document gopher = document_from_response(
+		"1Subdir\t/subdir\t127.0.0.1\t70\r\n"
+		"0Text\t/txt\t127.0.0.1\t70\r\n"
+		"iInfo\tfake\t(NULL)\t0\r\n.\r\n",
+		"", "gopher://127.0.0.1/1");
+	assert(gopher.text.find("Subdir") != std::string::npos);
+	assert(gopher.text.find("Text") != std::string::npos);
+	assert(gopher.text.find("Info") != std::string::npos);
+	bool gopher_dir = false;
+	bool gopher_text = false;
+	for (const Link &link : gopher.links) {
+		if (link.href == "gopher://127.0.0.1/1/subdir") {
+			gopher_dir = true;
+		}
+		if (link.href == "gopher://127.0.0.1/0/txt") {
+			gopher_text = true;
+		}
+	}
+	assert(gopher_dir && gopher_text);
+
+	Document html = document_from_response("<h1>Hi</h1>", "Text/HTML; charset=utf-8",
+	                                       "https://example.com/");
+	assert(html.text.find("Hi") != std::string::npos);
+
+	Document ftp_dos = document_from_response(
+	    "1-x\n"
+	    "12-29-26  12:00PM       <DIR>          dirname\n"
+	    "12-29-26  12:00PM                 1234 file.txt\n",
+	    "", "ftp://example.com/dir/");
+	assert(ftp_dos.text.find("dirname") != std::string::npos);
+	assert(ftp_dos.text.find("file.txt") != std::string::npos);
+	bool ftp_dir = false;
+	bool ftp_file = false;
+	for (const Link &link : ftp_dos.links) {
+		if (link.href == "ftp://example.com/dir/dirname/") {
+			ftp_dir = true;
+		}
+		if (link.href == "ftp://example.com/dir/file.txt") {
+			ftp_file = true;
+		}
+	}
+	assert(ftp_dir && ftp_file);
+}
+
+void testFileProtocol() {
+	std::string dir = tempPath("file_protocol");
+	std::error_code ec;
+	std::filesystem::remove_all(dir, ec);
+	std::filesystem::create_directories(dir + "/sub");
+	writeTextFile(dir + "/page.html",
+	              "<h1>File Page</h1><a href='sub/other.txt'>Other</a>");
+	writeTextFile(dir + "/doc.gmi", "# Doc\n=> /link Link\n");
+	writeTextFile(dir + "/note.txt", "hello file\n");
+	writeTextFile(dir + "/a b.txt", "space name\n");
+	writeTextFile(dir + "/img.png", std::string("\x89PNG\r\n\x1a\n\0\0", 10));
+
+	HttpClient client;
+	FetchResult html = client.get("file://" + dir + "/page.html");
+	assert(html.ok);
+	assert(html.content_type.empty());
+	assert(html.effective_url == "file://" + dir + "/page.html");
+	Document html_doc = document_from_response(html.html, html.content_type,
+	                                          html.effective_url);
+	assert(html_doc.text.find("File Page") != std::string::npos);
+	assert(!html_doc.links.empty());
+	assert(html_doc.links[0].href == "sub/other.txt");
+
+	FetchResult gmi = client.get("file://localhost" + dir + "/doc.gmi");
+	assert(gmi.ok);
+	Document gmi_doc = document_from_response(gmi.html, gmi.content_type,
+	                                         gmi.effective_url);
+	assert(gmi_doc.text.find("Doc") != std::string::npos);
+	bool doc_link = false;
+	for (const Link &link : gmi_doc.links) {
+		if (link.href == "/link") {
+			doc_link = true;
+		}
+	}
+	assert(doc_link);
+
+	FetchResult listing = client.get("file://" + dir + "/");
+	assert(listing.ok);
+	assert(listing.content_type == "text/html");
+	assert(listing.html.find("a%20b.txt") != std::string::npos);
+	assert(listing.html.find("sub/") != std::string::npos);
+	Document listing_doc = document_from_response(listing.html, listing.content_type,
+	                                             listing.effective_url);
+	assert(listing_doc.text.find("a b.txt") != std::string::npos);
+	assert(listing_doc.text.find("sub/") != std::string::npos);
+	bool list_file_link = false;
+	bool list_dir_link = false;
+	for (const Link &link : listing_doc.links) {
+		if (link.href == "file://" + dir + "/a%20b.txt") {
+			list_file_link = true;
+		}
+		if (link.href == "file://" + dir + "/sub/") {
+			list_dir_link = true;
+		}
+	}
+	assert(list_file_link && list_dir_link);
+
+	FetchResult decoded = client.get("file://" + dir + "/a%20b.txt");
+	assert(decoded.ok);
+	assert(decoded.html == "space name\n");
+
+	FetchResult binary = client.get("file://" + dir + "/img.png");
+	assert(binary.ok);
+	Document binary_doc = document_from_response(binary.html, binary.content_type,
+	                                            binary.effective_url);
+	assert(binary_doc.text.find("Unsupported content") != std::string::npos);
+	assert(binary_doc.text.find("image/png") != std::string::npos);
+
+	FetchResult missing = client.get("file://" + dir + "/missing");
+	assert(!missing.ok);
+	assert(missing.error.find("file not found") != std::string::npos);
+
+	FetchResult remote = client.get("file://example.com/tmp/x");
+	assert(!remote.ok);
+	assert(remote.error.find("local host") != std::string::npos);
+
+	FetchResult bad_port = client.get("file://localhost:123/tmp/x");
+	assert(!bad_port.ok);
+	assert(bad_port.error.find("port") != std::string::npos);
+
+	FetchResult bad_user = client.get("file://user@localhost/tmp/x");
+	assert(!bad_user.ok);
+	assert(bad_user.error.find("local host") != std::string::npos);
+
+	FetchResult post = client.post("file://" + dir + "/note.txt", "x");
+	assert(!post.ok);
+	assert(post.error.find("POST is not supported") != std::string::npos);
+
+	client.setMaxResponseBytes(4);
+	FetchResult too_large = client.get("file://" + dir + "/note.txt");
+	assert(!too_large.ok);
+	assert(too_large.error == "response too large");
+	client.setMaxResponseBytes(32 * 1024 * 1024);
+
+	std::filesystem::remove_all(dir, ec);
+}
+
+const char *const gemini_test_cert = R"PEM(-----BEGIN CERTIFICATE-----
+MIIBljCCATygAwIBAgIUSJomHgCMJQx2YBLd2o6py3bi27kwCgYIKoZIzj0EAwIw
+GjEYMBYGA1UEAwwPYmFyZS10ZXN0LmxvY2FsMCAXDTI2MTIyOTEyNDU1NFoYDzIx
+MjYxMjA1MTI0NTU0WjAaMRgwFgYDVQQDDA9iYXJlLXRlc3QubG9jYWwwWTATBgcq
+hkjOPQIBBggqhkjOPQMBBwNCAARJQa4k3u/kj1P4KLKlPg4MVQPJXDWuEZiVufbO
+dZYih5KRmpBHPagLAm6CO/usqU8mllC3Xv7spG8RXggQtdUJo14wXDAdBgNVHQ4E
+FgQUL/Ep1Iji9hz36mo4vEa2KIVBtKYwGgYDVR0RBBMwEYIJbG9jYWxob3N0hwR/
+AAABMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgKkMAoGCCqGSM49BAMC
+A0gAMEUCIHkQ0zA82RMa2eZ37O3k2PuXOYLQCwAO/dGFAnks7KX3AiEAl29dGPA7
+AKna/aqTV/S4E5gdDIpjxdduefrHj++1cbc=
+-----END CERTIFICATE-----
+)PEM";
+
+const char *const gemini_test_key = R"PEM(-----BEGIN EC PRIVATE KEY-----
+MHcCAQEEIGRhzmjkwFXCZN/CnajZv9soTS/TJlMR9r+peCSsZdVkoAoGCCqGSM49
+AwEHoUQDQgAESUGuJN7v5I9T+CiypT4ODFUDyVw1rhGYlbn2znWWIoeSkZqQRz2o
+CwJugjv7rKlPJpZQt17+7KRvEV4IELXVCQ==
+-----END EC PRIVATE KEY-----
+)PEM";
+
+void testGeminiProtocol() {
+	std::string dir = tempPath("gemini_protocol");
+	std::error_code ec;
+	std::filesystem::remove_all(dir, ec);
+	std::filesystem::create_directories(dir);
+	std::string cert_path = dir + "/cert.pem";
+	std::string key_path = dir + "/key.pem";
+	writeTextFile(cert_path, gemini_test_cert);
+	writeTextFile(key_path, gemini_test_key);
+
+	const char *old_cert = std::getenv("SSL_CERT_FILE");
+	std::string saved_cert = old_cert == nullptr ? std::string() : std::string(old_cert);
+	bool had_cert = old_cert != nullptr;
+	::setenv("SSL_CERT_FILE", cert_path.c_str(), 1);
+	{
+		MiniGeminiServer server(cert_path, key_path);
+		std::string base = "gemini://localhost:" + std::to_string(server.port());
+
+		HttpClient blocked;
+		FetchResult blocked_page = blocked.get(base + "/hello");
+		assert(!blocked_page.ok);
+		assert(blocked_page.error.find("blocked") != std::string::npos);
+		assert(server.acceptedCount() == 0);
+
+		HttpClient client;
+		client.setAllowPrivateAddresses(true);
+		client.setTimeouts(2, 2);
+
+		FetchResult hello = client.get(base + "/hello");
+		assert(hello.ok);
+		assert(hello.status_code == 20);
+		assert(hello.content_type == "text/gemini");
+		assert(hello.html.find("# Gemini Hello") != std::string::npos);
+		assert(server.lastRequest().find("gemini://localhost:" +
+		                                 std::to_string(server.port()) +
+		                                 "/hello\r\n") != std::string::npos);
+		Document hello_doc = document_from_response(hello.html, hello.content_type,
+		                                            hello.effective_url);
+		bool hello_link = false;
+		for (const Link &link : hello_doc.links) {
+			if (link.href == "/next") {
+				hello_link = true;
+			}
+		}
+		assert(hello_link);
+
+		std::string ip_base = "gemini://127.0.0.1:" + std::to_string(server.port());
+		FetchResult plain = client.get(ip_base + "/next");
+		assert(plain.ok);
+		assert(plain.content_type == "text/plain");
+		assert(plain.html == "plain gemini\n");
+
+		FetchResult redirect = client.get(base + "/redirect");
+		assert(redirect.ok);
+		assert(redirect.html.find("# Gemini Hello") != std::string::npos);
+		assert(redirect.effective_url == base + "/hello");
+
+		FetchResult input = client.get(base + "/input");
+		assert(!input.ok);
+		assert(input.input_required);
+		assert(!input.input_sensitive);
+		assert(input.input_prompt == "Enter name");
+		assert(input.effective_url == base + "/input");
+
+		FetchResult answered = client.get(base + "/input?Ada%20Lovelace");
+		assert(answered.ok);
+		assert(answered.html == "Hello Ada Lovelace\r\n");
+
+		FetchResult secret = client.get(base + "/secret");
+		assert(!secret.ok);
+		assert(secret.input_required);
+		assert(secret.input_sensitive);
+		assert(secret.input_prompt == "Password");
+
+		FetchResult error = client.get(base + "/error");
+		assert(!error.ok);
+		assert(error.status_code == 51);
+		assert(error.error.find("Gemini error 51") != std::string::npos);
+
+		client.setMaxRedirects(0);
+		FetchResult no_redirect = client.get(base + "/redirect");
+		assert(!no_redirect.ok);
+		assert(no_redirect.error.find("redirect") != std::string::npos);
+		client.setMaxRedirects(5);
+
+		FetchResult loop = client.get(base + "/loop");
+		assert(!loop.ok);
+		assert(loop.error.find("too many redirects") != std::string::npos);
+
+		client.setMaxResponseBytes(5);
+		FetchResult large = client.get(base + "/large");
+		assert(!large.ok);
+		assert(large.error == "response too large");
+		client.setMaxResponseBytes(6);
+		FetchResult exact = client.get(base + "/large");
+		assert(exact.ok);
+		assert(exact.html == "123456");
+		client.setMaxResponseBytes(32 * 1024 * 1024);
+
+		FetchResult binary = client.get(base + "/binary");
+		assert(binary.ok);
+		assert(binary.content_type == "image/png");
+		assert(binary.html.size() == 10);
+		Document binary_doc = document_from_response(binary.html, binary.content_type,
+		                                            binary.effective_url);
+		assert(binary_doc.text.find("Unsupported content") != std::string::npos);
+		assert(binary_doc.text.find("image/png") != std::string::npos);
+
+		DownloadOptions download_options;
+		download_options.allow_private_addresses = true;
+		download_options.connect_timeout_seconds = 2;
+		download_options.low_speed_time_seconds = 2;
+		DownloadResult binary_download = download_url(
+			base + "/binary", dir + "/image.bin", "auto", download_options);
+		assert(binary_download.ok);
+		assert(readAll(binary_download.path).size() == 10);
+
+		download_options.low_speed_time_seconds = 1;
+		DownloadResult slow_download = download_url(
+			base + "/slow", dir + "/slow.txt", "auto", download_options);
+		assert(slow_download.ok);
+		assert(readAll(slow_download.path) == "xxxxx");
+
+		::setenv("SSL_CERT_FILE", "/nonexistent/bare-test-cert.pem", 1);
+		FetchResult untrusted = client.get(base + "/hello");
+		assert(!untrusted.ok);
+		assert(untrusted.error.find("certificate verification failed") !=
+		       std::string::npos);
+	}
+	if (had_cert) {
+		::setenv("SSL_CERT_FILE", saved_cert.c_str(), 1);
+	} else {
+		::unsetenv("SSL_CERT_FILE");
+	}
+	std::filesystem::remove_all(dir, ec);
+}
+
+void testNativeTcpProtocols() {
+	{
+		std::mutex mutex;
+		std::string last_line;
+		std::string last_body;
+		MiniTcpServer server([&](int fd) {
+			std::string data = readSocketUntil(fd, '\n');
+			size_t line_end = data.find("\r\n");
+			if (line_end == std::string::npos) {
+				return;
+			}
+			std::string line = data.substr(0, line_end);
+			std::string rest = data.substr(line_end + 2);
+			size_t first = line.find(' ');
+			size_t second = first == std::string::npos
+				? std::string::npos
+				: line.find(' ', first + 1);
+			std::string path = second == std::string::npos
+				? std::string()
+				: line.substr(first + 1, second - first - 1);
+			size_t length = second == std::string::npos
+				? 0
+				: static_cast<size_t>(std::strtoul(line.substr(second + 1).c_str(), nullptr, 10));
+			while (rest.size() < length) {
+				char buffer[1024];
+				ssize_t count = ::recv(fd, buffer, sizeof(buffer), 0);
+				if (count <= 0) {
+					break;
+				}
+				rest.append(buffer, static_cast<size_t>(count));
+			}
+			{
+				std::lock_guard<std::mutex> lock(mutex);
+				last_line = line;
+				last_body = rest.substr(0, std::min(length, rest.size()));
+			}
+			if (path.rfind("/hello", 0) == 0) {
+				sendAllFd(fd, "2 text/gemini\r\n# Spartan\n=> /next Next\n");
+			} else if (path.rfind("/echo", 0) == 0) {
+				sendAllFd(fd, "2 text/plain\r\n" + last_body);
+			} else if (path.rfind("/redirect", 0) == 0) {
+				sendAllFd(fd, "3 /hello\r\n");
+			} else if (path.rfind("/cross", 0) == 0) {
+				sendAllFd(fd, "3 spartan://example.com/x\r\n");
+			} else if (path.rfind("/error", 0) == 0) {
+				sendAllFd(fd, "4 Bad path\r\n");
+			} else {
+				sendAllFd(fd, "2 text/plain\r\nok\r\n");
+			}
+		});
+		std::string base = "spartan://127.0.0.1:" + std::to_string(server.port());
+		HttpClient blocked;
+		FetchResult blocked_page = blocked.get(base + "/hello");
+		assert(!blocked_page.ok);
+		assert(blocked_page.error.find("blocked") != std::string::npos);
+		assert(server.acceptedCount() == 0);
+
+		HttpClient client;
+		client.setAllowPrivateAddresses(true);
+		client.setTimeouts(2, 2);
+		FetchResult hello = client.get(base + "/hello");
+		assert(hello.ok);
+		assert(hello.status_code == 2);
+		assert(hello.content_type == "text/gemini");
+		assert(hello.html.find("# Spartan") != std::string::npos);
+		{
+			std::lock_guard<std::mutex> lock(mutex);
+			assert(last_line == "127.0.0.1 /hello 0");
+			assert(last_body.empty());
+		}
+		Document hello_doc = document_from_response(hello.html, hello.content_type,
+		                                            hello.effective_url);
+		bool next_link = false;
+		for (const Link &link : hello_doc.links) {
+			if (link.href == "/next") {
+				next_link = true;
+			}
+		}
+		assert(next_link);
+
+		FetchResult echo = client.get(base + "/echo?hello%20world");
+		assert(echo.ok);
+		assert(echo.content_type == "text/plain");
+		assert(echo.html == "hello world");
+		{
+			std::lock_guard<std::mutex> lock(mutex);
+			assert(last_line == "127.0.0.1 /echo 11");
+			assert(last_body == "hello world");
+		}
+
+		FetchResult redirect = client.get(base + "/redirect");
+		assert(redirect.ok);
+		assert(redirect.html.find("# Spartan") != std::string::npos);
+		assert(redirect.effective_url == base + "/hello");
+
+		FetchResult cross = client.get(base + "/cross");
+		assert(!cross.ok);
+		assert(cross.error.find("same host") != std::string::npos);
+
+		FetchResult error = client.get(base + "/error");
+		assert(!error.ok);
+		assert(error.error.find("Spartan client error: Bad path") != std::string::npos);
+	}
+	{
+		std::mutex mutex;
+		std::string last_request;
+		MiniTcpServer server([&](int fd) {
+			std::string data = readSocketUntil(fd, '\n');
+			{
+				std::lock_guard<std::mutex> lock(mutex);
+				last_request = data;
+			}
+			sendAllFd(fd, "Login: alice\tName: Alice\n");
+		});
+		std::string base = "finger://127.0.0.1:" + std::to_string(server.port());
+		HttpClient client;
+		client.setAllowPrivateAddresses(true);
+		client.setTimeouts(2, 2);
+		FetchResult alice = client.get(base + "/alice");
+		assert(alice.ok);
+		assert(alice.content_type == "text/plain");
+		assert(alice.html == "Login: alice\tName: Alice\n");
+		{
+			std::lock_guard<std::mutex> lock(mutex);
+			assert(last_request == "alice\r\n");
+		}
+		Document doc = document_from_response(alice.html, alice.content_type,
+		                                      alice.effective_url);
+		assert(doc.text.find("Login: alice") != std::string::npos);
+		assert(doc.text.find("Alice") != std::string::npos);
+
+		FetchResult empty = client.get(base + "/");
+		assert(empty.ok);
+		{
+			std::lock_guard<std::mutex> lock(mutex);
+			assert(last_request == "\r\n");
+		}
+	}
+	{
+		int gopher_port = 0;
+		std::mutex mutex;
+		std::vector<std::string> selectors;
+		MiniTcpServer server([&](int fd) {
+			std::string data = readSocketUntil(fd, '\n');
+			std::string selector = data;
+			while (!selector.empty() &&
+			       (selector.back() == '\n' || selector.back() == '\r')) {
+				selector.pop_back();
+			}
+			{
+				std::lock_guard<std::mutex> lock(mutex);
+				selectors.push_back(selector);
+			}
+			if (selector.empty() || selector == "/dir") {
+				std::string port_text = std::to_string(gopher_port);
+				std::string menu =
+					"1Subdir\t/subdir\t127.0.0.1\t" + port_text + "\r\n" +
+					"0Text\t/txt\t127.0.0.1\t" + port_text + "\r\n" +
+					"iInfo\tfake\t(NULL)\t0\r\n.\r\n";
+				sendAllFd(fd, menu);
+			} else {
+				sendAllFd(fd, "hello gopher text\r\n");
+			}
+		});
+		gopher_port = server.port();
+		std::string base = "gopher://127.0.0.1:" + std::to_string(server.port());
+		HttpClient blocked;
+		FetchResult blocked_page = blocked.get(base + "/1");
+		assert(!blocked_page.ok);
+		assert(blocked_page.error.find("blocked") != std::string::npos);
+		assert(server.acceptedCount() == 0);
+
+		HttpClient client;
+		client.setAllowPrivateAddresses(true);
+		client.setTimeouts(2, 2);
+		FetchResult menu = client.get(base + "/1");
+		assert(menu.ok);
+		assert(menu.content_type.empty());
+		assert(menu.html.find("Subdir") != std::string::npos);
+		Document menu_doc = document_from_response(menu.html, menu.content_type,
+		                                           menu.effective_url);
+		assert(menu_doc.text.find("Info") != std::string::npos);
+		bool subdir_link = false;
+		bool text_link = false;
+		for (const Link &link : menu_doc.links) {
+			if (link.href == base + "/1/subdir") {
+				subdir_link = true;
+			}
+			if (link.href == base + "/0/txt") {
+				text_link = true;
+			}
+		}
+		assert(subdir_link && text_link);
+
+		FetchResult text = client.get(base + "/0/txt");
+		assert(text.ok);
+		assert(text.html == "hello gopher text\r\n");
+		Document text_doc = document_from_response(text.html, text.content_type,
+		                                           text.effective_url);
+		assert(text_doc.text.find("hello gopher text") != std::string::npos);
+		{
+			std::lock_guard<std::mutex> lock(mutex);
+			assert(selectors.size() == 2);
+			assert(selectors[0].empty());
+			assert(selectors[1] == "/txt");
+		}
+	}
+#ifdef BARE_HAVE_SMB
+	{
+		HttpClient blocked;
+		FetchResult blocked_page = blocked.get("smb://127.0.0.1/share/file.txt");
+		assert(!blocked_page.ok);
+		assert(blocked_page.error == "blocked non-public address");
+
+		HttpClient client;
+		client.setAllowPrivateAddresses(true);
+		client.setTimeouts(1, 1);
+		FetchResult refused = client.get("smb://127.0.0.1:445/share/file.txt");
+		assert(!refused.ok);
+		assert(refused.error.find("SMB") != std::string::npos);
+
+		FetchResult missing_host = client.get("smb:///share/file.txt");
+		assert(!missing_host.ok);
+		assert(missing_host.error.find("missing SMB host") != std::string::npos);
+
+		FetchResult post = client.post("smb://127.0.0.1:445/share/file.txt", "x");
+		assert(!post.ok);
+		assert(post.error.find("POST is not supported") != std::string::npos);
+	}
+#else
+	{
+		HttpClient client;
+		FetchResult unsupported = client.get("smb://127.0.0.1/share/file.txt");
+		assert(!unsupported.ok);
+		assert(unsupported.error.find("built without libsmbclient") != std::string::npos);
+	}
+#endif
+}
+
+void testFtpProtocol() {
+	auto ftp_handler = [](int fd) {
+		sendAllFd(fd, "220 bare test ftp\r\n");
+		std::string pending;
+		int passive_fd = -1;
+		auto close_passive = [&]() {
+			if (passive_fd >= 0) {
+				::close(passive_fd);
+				passive_fd = -1;
+			}
+		};
+		auto open_passive = [&]() -> int {
+			close_passive();
+			int listener = ::socket(AF_INET, SOCK_STREAM, 0);
+			if (listener < 0) {
+				return -1;
+			}
+			int reuse = 1;
+			::setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+			struct sockaddr_in address{};
+			address.sin_family = AF_INET;
+			address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+			address.sin_port = 0;
+			assert(::bind(listener, reinterpret_cast<struct sockaddr *>(&address),
+			              sizeof(address)) == 0);
+			assert(::listen(listener, 1) == 0);
+			socklen_t length = sizeof(address);
+			assert(::getsockname(listener, reinterpret_cast<struct sockaddr *>(&address),
+			                     &length) == 0);
+			passive_fd = listener;
+			return ntohs(address.sin_port);
+		};
+		auto accept_data = [&]() -> int {
+			if (passive_fd < 0) {
+				return -1;
+			}
+			struct pollfd pfd{passive_fd, POLLIN, 0};
+			int ready = ::poll(&pfd, 1, 2000);
+			if (ready <= 0) {
+				close_passive();
+				return -1;
+			}
+			int data = ::accept(passive_fd, nullptr, nullptr);
+			close_passive();
+			return data;
+		};
+		while (true) {
+			size_t line_end = pending.find("\r\n");
+			while (line_end == std::string::npos) {
+				char buffer[1024];
+				ssize_t count = ::recv(fd, buffer, sizeof(buffer), 0);
+				if (count <= 0) {
+					close_passive();
+					return;
+				}
+				pending.append(buffer, static_cast<size_t>(count));
+				if (pending.size() > 65536) {
+					close_passive();
+					return;
+				}
+				line_end = pending.find("\r\n");
+			}
+			std::string line = pending.substr(0, line_end);
+			pending.erase(0, line_end + 2);
+			std::string upper = line;
+			for (char &c : upper) {
+				c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+			}
+			if (upper.rfind("USER", 0) == 0) {
+				sendAllFd(fd, "331 need pass\r\n");
+			} else if (upper.rfind("PASS", 0) == 0) {
+				sendAllFd(fd, "230 ok\r\n");
+			} else if (upper.rfind("PWD", 0) == 0) {
+				sendAllFd(fd, "257 \"/\"\r\n");
+			} else if (upper.rfind("CWD", 0) == 0) {
+				sendAllFd(fd, "250 ok\r\n");
+			} else if (upper.rfind("TYPE", 0) == 0) {
+				sendAllFd(fd, "200 ok\r\n");
+			} else if (upper.rfind("EPSV", 0) == 0) {
+				int passive_port = open_passive();
+				sendAllFd(fd, "229 Entering Extended Passive Mode (|||" +
+				              std::to_string(passive_port) + "|)\r\n");
+			} else if (upper.rfind("PASV", 0) == 0) {
+				int passive_port = open_passive();
+				sendAllFd(fd, "227 Entering Passive Mode (127,0,0,1," +
+				              std::to_string(passive_port / 256) + "," +
+				              std::to_string(passive_port % 256) + ")\r\n");
+			} else if (upper.rfind("LIST", 0) == 0 ||
+			           upper.rfind("NLST", 0) == 0) {
+				sendAllFd(fd, "150 opening data\r\n");
+				int data = accept_data();
+				if (data >= 0) {
+					std::string listing = upper.rfind("NLST", 0) == 0
+						? "hello.txt\r\nsubdir\r\n"
+						: "-rw-r--r-- 1 user group 5 Jan 01 00:00 hello.txt\r\n"
+						  "drwxr-xr-x 2 user group 4096 Jan 01 00:00 subdir\r\n";
+					sendAllFd(data, listing);
+					::close(data);
+				}
+				sendAllFd(fd, "226 done\r\n");
+			} else if (upper.rfind("RETR", 0) == 0) {
+				sendAllFd(fd, "150 opening data\r\n");
+				int data = accept_data();
+				if (data >= 0) {
+					sendAllFd(data, "hello ftp\n");
+					::close(data);
+				}
+				sendAllFd(fd, "226 done\r\n");
+			} else if (upper.rfind("SIZE", 0) == 0) {
+				sendAllFd(fd, "213 10\r\n");
+			} else if (upper.rfind("QUIT", 0) == 0) {
+				sendAllFd(fd, "221 bye\r\n");
+				close_passive();
+				return;
+			} else {
+				sendAllFd(fd, "200 ok\r\n");
+			}
+		}
+	};
+
+	MiniTcpServer server(ftp_handler);
+	std::string base = "ftp://127.0.0.1:" + std::to_string(server.port());
+	HttpClient blocked;
+	FetchResult blocked_listing = blocked.get(base + "/");
+	assert(!blocked_listing.ok);
+	assert(blocked_listing.error.find("blocked") != std::string::npos);
+	assert(server.acceptedCount() == 0);
+
+	std::string dir = tempPath("ftp_protocol");
+	std::error_code ec;
+	std::filesystem::remove_all(dir, ec);
+	std::filesystem::create_directories(dir);
+	{
+		HttpClient client;
+		client.setAllowPrivateAddresses(true);
+		client.setTimeouts(2, 2);
+		FetchResult listing = client.get(base + "/");
+		assert(listing.ok);
+		assert(listing.html.find("hello.txt") != std::string::npos);
+		assert(listing.html.find("subdir") != std::string::npos);
+		Document listing_doc = document_from_response(listing.html, listing.content_type,
+		                                             listing.effective_url);
+		bool file_link = false;
+		bool dir_link = false;
+		for (const Link &link : listing_doc.links) {
+			if (link.href == base + "/hello.txt") {
+				file_link = true;
+			}
+			if (link.href == base + "/subdir/") {
+				dir_link = true;
+			}
+		}
+		assert(file_link && dir_link);
+
+		FetchResult file = client.get(base + "/hello.txt");
+		assert(file.ok);
+		assert(file.html == "hello ftp\n");
+		Document file_doc = document_from_response(file.html, file.content_type,
+		                                          file.effective_url);
+		assert(file_doc.text.find("hello ftp") != std::string::npos);
+	}
+	DownloadOptions options;
+	options.allow_private_addresses = true;
+	options.connect_timeout_seconds = 2;
+	options.low_speed_time_seconds = 2;
+	DownloadResult saved = download_url(base + "/hello.txt", dir + "/hello.txt", "auto", options);
+	assert(saved.ok);
+	assert(readAll(saved.path) == "hello ftp\n");
+	DownloadResult blocked_download = download_url(base + "/hello.txt", dir + "/blocked.txt");
+	assert(!blocked_download.ok);
+	assert(blocked_download.error.find("blocked") != std::string::npos);
+	assert(!std::filesystem::exists(dir + "/blocked.txt"));
+	std::filesystem::remove_all(dir, ec);
 }
 
 void testPersistence() {
@@ -1000,6 +2083,11 @@ int main() {
 	testFileIo();
 	testDownload();
 	testHttpAndSecurity();
+	testContentRendering();
+	testFileProtocol();
+	testGeminiProtocol();
+	testNativeTcpProtocols();
+	testFtpProtocol();
 	testPersistence();
 	std::printf("regression tests ok\n");
 	return 0;
