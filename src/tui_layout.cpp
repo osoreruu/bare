@@ -75,9 +75,10 @@ std::wstring formatControl(const Document &doc, int index) {
 	return result;
 }
 
-Layout buildLayout(const Document &doc, int screen_width) {
+Layout buildLayout(const Document &doc, int screen_width, int tab_width) {
 	Layout layout;
 	const int width = std::max(1, screen_width);
+	const int tab_size = std::clamp(tab_width, 1, 16);
 
 	std::vector<int> link_at(doc.text.size(), -1);
 	for (size_t index = 0; index < doc.links.size(); ++index) {
@@ -153,7 +154,7 @@ Layout buildLayout(const Document &doc, int screen_width) {
 			continue;
 		}
 		if (c == L'\t') {
-			int spaces = 4 - (current_width % 4);
+			int spaces = tab_size - (current_width % tab_size);
 			for (int i = 0; i < spaces; ++i) {
 				appendChar(L' ', link_id, -1, pos, 1);
 			}

@@ -30,6 +30,42 @@ static std::string trim(const std::string &value) {
 	return value.substr(start, end - start);
 }
 
+static bool parseBool(const std::string &value, bool &result) {
+	std::string lowered = value;
+	for (char &c : lowered) {
+		c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	}
+	if (lowered == "0" || lowered == "false" || lowered == "off" || lowered == "no") {
+		result = false;
+		return true;
+	}
+	if (lowered == "1" || lowered == "true" || lowered == "on" || lowered == "yes") {
+		result = true;
+		return true;
+	}
+	return false;
+}
+
+static bool parseBoundedInt(const std::string &value, int minimum, int maximum,
+                            int &result) {
+	try {
+		size_t used = 0;
+		int parsed = std::stoi(value, &used);
+		if (used == value.size() && parsed >= minimum && parsed <= maximum) {
+			result = parsed;
+			return true;
+		}
+	} catch (...) {
+		// Некорректное значение оставляем по умолчанию.
+	}
+	return false;
+}
+
+bool valid_theme(const std::string &theme) {
+	return theme == "default" || theme == "mono" || theme == "green" ||
+	       theme == "amber" || theme == "ocean";
+}
+
 Config::Config() {
 	std::string directory = configDirectory();
 	path = directory + "/config";
@@ -44,12 +80,31 @@ Config::Config() {
 		defaults += "homepage=\n";
 		defaults += "# default directory for downloads (empty = current directory)\n";
 		defaults += "download_dir=\n";
+		defaults += "# User-Agent header sent with HTTP requests\n";
+		defaults += "user_agent=BareBrowser/0.2 (contact@example.com)\n";
+		defaults += "# HTTP version: auto, 0.9, 1.0, 1.1, 2, 3 (HTTP/3 uses UDP/QUIC)\n";
+		defaults += "http_version=auto\n";
+		defaults += "# connect and transfer timeouts in seconds\n";
+		defaults += "connect_timeout=10\n";
+		defaults += "transfer_timeout=30\n";
+		defaults += "# maximum response body size in MiB\n";
+		defaults += "max_response_mb=32\n";
+		defaults += "# maximum redirects to follow (0 = do not follow redirects)\n";
+		defaults += "max_redirects=5\n";
+		defaults += "# allow connections to private/loopback/link-local addresses (0 = blocked)\n";
+		defaults += "allow_private_addresses=0\n";
 		defaults += "# maximum number of saved history entries\n";
 		defaults += "history_limit=500\n";
 		defaults += "# record visited pages in history (0 = disabled, incognito-like)\n";
 		defaults += "save_history=1\n";
-		defaults += "# HTTP version: auto, 0.9, 1.0, 1.1, 2, 3 (HTTP/3 uses UDP/QUIC)\n";
-		defaults += "http_version=auto\n";
+		defaults += "# visual theme: default, mono, green, amber, ocean\n";
+		defaults += "theme=default\n";
+		defaults += "# underline links and show navigation hints in the status bar\n";
+		defaults += "underline_links=1\n";
+		defaults += "status_hints=1\n";
+		defaults += "# tab width in spaces and maximum page width (0 = full terminal)\n";
+		defaults += "tab_width=4\n";
+		defaults += "page_width=0\n";
 		write_file_atomic(path, defaults);
 	}
 
@@ -74,31 +129,41 @@ Config::Config() {
 			homepage = value;
 		} else if (key == "download_dir") {
 			download_dir = value;
+		} else if (key == "user_agent") {
+			if (!value.empty()) {
+				user_agent = value;
+			}
 		} else if (key == "history_limit") {
-			try {
-				size_t used = 0;
-				int limit = std::stoi(value, &used);
-				if (used == value.size() && limit > 0) {
-					history_limit = limit;
-				}
-			} catch (...) {
-				// Некорректное значение оставляем по умолчанию.
-			}
+			parseBoundedInt(value, 1, 1000000, history_limit);
 		} else if (key == "save_history") {
-			std::string lowered = value;
-			for (char &c : lowered) {
-				c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-			}
-			if (lowered == "0" || lowered == "false" || lowered == "off" || lowered == "no") {
-				save_history = false;
-			} else if (lowered == "1" || lowered == "true" || lowered == "on" || lowered == "yes") {
-				save_history = true;
-			}
+			parseBool(value, save_history);
 		} else if (key == "http_version") {
 			if (value == "auto" || value == "0.9" || value == "1.0" ||
 			    value == "1.1" || value == "2" || value == "3") {
 				http_version = value;
 			}
+		} else if (key == "connect_timeout") {
+			parseBoundedInt(value, 1, 3600, connect_timeout);
+		} else if (key == "transfer_timeout") {
+			parseBoundedInt(value, 1, 86400, transfer_timeout);
+		} else if (key == "max_response_mb") {
+			parseBoundedInt(value, 1, 4096, max_response_mb);
+		} else if (key == "max_redirects") {
+			parseBoundedInt(value, 0, 100, max_redirects);
+		} else if (key == "allow_private_addresses") {
+			parseBool(value, allow_private_addresses);
+		} else if (key == "theme") {
+			if (valid_theme(value)) {
+				theme = value;
+			}
+		} else if (key == "underline_links") {
+			parseBool(value, underline_links);
+		} else if (key == "status_hints") {
+			parseBool(value, status_hints);
+		} else if (key == "tab_width") {
+			parseBoundedInt(value, 1, 16, tab_width);
+		} else if (key == "page_width") {
+			parseBoundedInt(value, 0, 1000, page_width);
 		}
 	}
 }
@@ -110,11 +175,31 @@ bool Config::save() const {
 	content += "homepage=" + homepage + "\n";
 	content += "# default directory for downloads (empty = current directory)\n";
 	content += "download_dir=" + download_dir + "\n";
+	content += "# User-Agent header sent with HTTP requests\n";
+	content += "user_agent=" + user_agent + "\n";
+	content += "# HTTP version: auto, 0.9, 1.0, 1.1, 2, 3 (HTTP/3 uses UDP/QUIC)\n";
+	content += "http_version=" + http_version + "\n";
+	content += "# connect and transfer timeouts in seconds\n";
+	content += "connect_timeout=" + std::to_string(connect_timeout) + "\n";
+	content += "transfer_timeout=" + std::to_string(transfer_timeout) + "\n";
+	content += "# maximum response body size in MiB\n";
+	content += "max_response_mb=" + std::to_string(max_response_mb) + "\n";
+	content += "# maximum redirects to follow (0 = do not follow redirects)\n";
+	content += "max_redirects=" + std::to_string(max_redirects) + "\n";
+	content += "# allow connections to private/loopback/link-local addresses (0 = blocked)\n";
+	content += "allow_private_addresses=" +
+		std::string(allow_private_addresses ? "1" : "0") + "\n";
 	content += "# maximum number of saved history entries\n";
 	content += "history_limit=" + std::to_string(history_limit) + "\n";
 	content += "# record visited pages in history (0 = disabled, incognito-like)\n";
 	content += "save_history=" + std::string(save_history ? "1" : "0") + "\n";
-	content += "# HTTP version: auto, 0.9, 1.0, 1.1, 2, 3 (HTTP/3 uses UDP/QUIC)\n";
-	content += "http_version=" + http_version + "\n";
+	content += "# visual theme: default, mono, green, amber, ocean\n";
+	content += "theme=" + theme + "\n";
+	content += "# underline links and show navigation hints in the status bar\n";
+	content += "underline_links=" + std::string(underline_links ? "1" : "0") + "\n";
+	content += "status_hints=" + std::string(status_hints ? "1" : "0") + "\n";
+	content += "# tab width in spaces and maximum page width (0 = full terminal)\n";
+	content += "tab_width=" + std::to_string(tab_width) + "\n";
+	content += "page_width=" + std::to_string(page_width) + "\n";
 	return write_file_atomic(path, content);
 }

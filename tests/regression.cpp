@@ -9,6 +9,7 @@
 #include "parser.h"
 #include "parser_helpers.h"
 #include "tui_text.h"
+#include "tui_layout.h"
 #include "url.h"
 #include <algorithm>
 #include <arpa/inet.h>
@@ -225,6 +226,22 @@ void testTuiText() {
 	std::string bad = "a\xff\x80z";
 	assert(truncateToWidth(bad, 10) == "a??z");
 	assert(truncateToWidth("a\nb\x1b" "c", 10) == "a b c");
+
+	Document tab_doc;
+	tab_doc.text = "a\tb";
+	Layout tab4 = buildLayout(tab_doc, 20, 4);
+	assert(tab4.lines.size() == 1);
+	assert(tab4.lines[0].text == L"a   b");
+	Layout tab2 = buildLayout(tab_doc, 20, 2);
+	assert(tab2.lines.size() == 1);
+	assert(tab2.lines[0].text == L"a b");
+
+	Document wrap_doc;
+	wrap_doc.text = "abcdef";
+	Layout narrow = buildLayout(wrap_doc, 3, 4);
+	assert(narrow.lines.size() == 2);
+	assert(narrow.lines[0].text == L"abc");
+	assert(narrow.lines[1].text == L"def");
 }
 
 void testFileIo() {
@@ -466,6 +483,8 @@ private:
 			sendResponse(fd, 500, "Internal Server Error", "boom");
 		} else if (path == "/redirect") {
 			sendResponse(fd, 302, "Found", "", "Location: /ok\r\n");
+		} else if (path == "/redirect2") {
+			sendResponse(fd, 302, "Found", "", "Location: /redirect\r\n");
 		} else if (path == "/hang") {
 			while (!stop_.load()) {
 				std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -554,11 +573,14 @@ void testHttpAndSecurity() {
 		HttpClient client;
 		client.setAllowPrivateAddresses(true);
 		client.setTimeouts(2, 2);
+		client.setUserAgent("BareTest/1.0");
 
 		FetchResult ok = client.get(server.baseUrl() + "/ok");
 		assert(ok.ok);
 		assert(ok.status_code == 200);
 		assert(ok.html == "hello");
+		assert(server.lastHeaders().find("User-Agent: BareTest/1.0") !=
+		       std::string::npos);
 
 		client.setMaxResponseBytes(4);
 		FetchResult too_large = client.get(server.baseUrl() + "/ok");
@@ -580,10 +602,25 @@ void testHttpAndSecurity() {
 		assert(server_error.status_code == 500);
 		assert(server_error.error == "HTTP 500");
 
+		client.setMaxRedirects(0);
+		FetchResult no_redirect = client.get(server.baseUrl() + "/redirect");
+		assert(!no_redirect.ok);
+		assert(no_redirect.status_code == 302);
+		assert(no_redirect.error == "HTTP 302");
+
+		client.setMaxRedirects(1);
 		FetchResult redirected = client.get(server.baseUrl() + "/redirect");
 		assert(redirected.ok);
 		assert(redirected.status_code == 200);
 		assert(redirected.html == "hello");
+		FetchResult too_many_redirects = client.get(server.baseUrl() + "/redirect2");
+		assert(!too_many_redirects.ok);
+		assert(too_many_redirects.error.find("redirect") != std::string::npos);
+
+		client.setMaxRedirects(2);
+		FetchResult chained = client.get(server.baseUrl() + "/redirect2");
+		assert(chained.ok);
+		assert(chained.html == "hello");
 
 		FetchResult posted = client.post(server.baseUrl() + "/post", "a=b&c=d",
 		                                 "application/x-www-form-urlencoded");
@@ -628,6 +665,7 @@ void testHttpAndSecurity() {
 		options.allow_private_addresses = true;
 		options.connect_timeout_seconds = 1;
 		options.low_speed_time_seconds = 1;
+		options.user_agent = "BareDownload/2.0";
 
 		DownloadResult not_found = download_url(server.baseUrl() + "/404",
 		                                        dir + "/missing.txt", "auto", options);
@@ -645,6 +683,28 @@ void testHttpAndSecurity() {
 		                                    dir + "/ok.txt", "auto", options);
 		assert(saved.ok);
 		assert(readAll(saved.path) == "hello");
+		assert(server.lastHeaders().find("User-Agent: BareDownload/2.0") !=
+		       std::string::npos);
+
+		options.max_redirects = 0;
+		DownloadResult no_redirect = download_url(server.baseUrl() + "/redirect",
+		                                          dir + "/no_redirect.txt", "auto", options);
+		assert(!no_redirect.ok);
+		assert(no_redirect.error == "HTTP 302");
+		assert(!std::filesystem::exists(dir + "/no_redirect.txt"));
+
+		options.max_redirects = 1;
+		DownloadResult too_many_redirects = download_url(
+			server.baseUrl() + "/redirect2", dir + "/chain.txt", "auto", options);
+		assert(!too_many_redirects.ok);
+		assert(too_many_redirects.error.find("redirect") != std::string::npos);
+		assert(!std::filesystem::exists(dir + "/chain.txt"));
+
+		options.max_redirects = 2;
+		DownloadResult followed = download_url(server.baseUrl() + "/redirect2",
+		                                       dir + "/followed.txt", "auto", options);
+		assert(followed.ok);
+		assert(readAll(followed.path) == "hello");
 
 		int count = 0;
 		for (const auto &entry : std::filesystem::directory_iterator(dir)) {
@@ -652,7 +712,7 @@ void testHttpAndSecurity() {
 			assert(entry.path().filename().string().find(".tmp") == std::string::npos);
 			++count;
 		}
-		assert(count == 1);
+		assert(count == 2);
 		std::filesystem::remove_all(dir, ec);
 	}
 	{
@@ -778,6 +838,84 @@ void testPersistence() {
 		}
 		Config on_config;
 		assert(on_config.save_history);
+
+		{
+			std::ofstream out(cfg_path);
+			out << "user_agent=\n"
+			    << "connect_timeout=0\n"
+			    << "transfer_timeout=999999\n"
+			    << "max_response_mb=nope\n"
+			    << "max_redirects=101\n"
+			    << "allow_private_addresses=maybe\n"
+			    << "theme=neon\n"
+			    << "underline_links=maybe\n"
+			    << "status_hints=maybe\n"
+			    << "tab_width=17\n"
+			    << "page_width=1001\n";
+		}
+		Config invalid_config;
+		assert(invalid_config.user_agent == "BareBrowser/0.2 (contact@example.com)");
+		assert(invalid_config.connect_timeout == 10);
+		assert(invalid_config.transfer_timeout == 30);
+		assert(invalid_config.max_response_mb == 32);
+		assert(invalid_config.max_redirects == 5);
+		assert(!invalid_config.allow_private_addresses);
+		assert(invalid_config.theme == "default");
+		assert(invalid_config.underline_links);
+		assert(invalid_config.status_hints);
+		assert(invalid_config.tab_width == 4);
+		assert(invalid_config.page_width == 0);
+
+		assert(valid_theme("default"));
+		assert(valid_theme("mono"));
+		assert(valid_theme("green"));
+		assert(valid_theme("amber"));
+		assert(valid_theme("ocean"));
+		assert(!valid_theme("neon"));
+
+		{
+			std::ofstream out(cfg_path);
+			out << "user_agent=CustomUA/9\n"
+			    << "connect_timeout=4\n"
+			    << "transfer_timeout=90\n"
+			    << "max_response_mb=64\n"
+			    << "max_redirects=0\n"
+			    << "allow_private_addresses=yes\n"
+			    << "theme=amber\n"
+			    << "underline_links=off\n"
+			    << "status_hints=false\n"
+			    << "tab_width=8\n"
+			    << "page_width=80\n";
+		}
+		Config loaded_new;
+		assert(loaded_new.user_agent == "CustomUA/9");
+		assert(loaded_new.connect_timeout == 4);
+		assert(loaded_new.transfer_timeout == 90);
+		assert(loaded_new.max_response_mb == 64);
+		assert(loaded_new.max_redirects == 0);
+		assert(loaded_new.allow_private_addresses);
+		assert(loaded_new.theme == "amber");
+		assert(!loaded_new.underline_links);
+		assert(!loaded_new.status_hints);
+		assert(loaded_new.tab_width == 8);
+		assert(loaded_new.page_width == 80);
+
+		loaded_new.theme = "ocean";
+		loaded_new.max_redirects = 9;
+		loaded_new.allow_private_addresses = false;
+		assert(loaded_new.save());
+		std::string full_saved = readAll(cfg_path);
+		assert(full_saved.find("user_agent=CustomUA/9\n") != std::string::npos);
+		assert(full_saved.find("connect_timeout=4\n") != std::string::npos);
+		assert(full_saved.find("transfer_timeout=90\n") != std::string::npos);
+		assert(full_saved.find("max_response_mb=64\n") != std::string::npos);
+		assert(full_saved.find("max_redirects=9\n") != std::string::npos);
+		assert(full_saved.find("allow_private_addresses=0\n") != std::string::npos);
+		assert(full_saved.find("theme=ocean\n") != std::string::npos);
+		assert(full_saved.find("underline_links=0\n") != std::string::npos);
+		assert(full_saved.find("status_hints=0\n") != std::string::npos);
+		assert(full_saved.find("tab_width=8\n") != std::string::npos);
+		assert(full_saved.find("page_width=80\n") != std::string::npos);
 	}
 	{
 		std::string cfg_dir = config + "/bare";

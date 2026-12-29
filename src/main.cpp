@@ -32,6 +32,16 @@ static std::string ask_url() {
 	return url;
 }
 
+static void apply_client_config(HttpClient &client, const Config &config) {
+	client.setVersion(config.http_version);
+	client.setUserAgent(config.user_agent);
+	client.setMaxRedirects(config.max_redirects);
+	client.setAllowPrivateAddresses(config.allow_private_addresses);
+	client.setTimeouts(config.connect_timeout, config.transfer_timeout);
+	client.setMaxResponseBytes(
+		static_cast<size_t>(config.max_response_mb) * 1024U * 1024U);
+}
+
 static std::string build_get_target(const std::string &url, const std::string &query) {
 	std::string base = url;
 	std::string fragment;
@@ -55,7 +65,9 @@ static std::string build_get_target(const std::string &url, const std::string &q
 static int run(int argc, char **argv) {
 	bool interactive = isatty(STDIN_FILENO) && isatty(STDOUT_FILENO);
 	std::string input = argc > 1 ? argv[1] : "";
+	Config config;
 	HttpClient client;
+	apply_client_config(client, config);
 
 	// Обычный вывод для пайпов и неинтерактивного запуска.
 	if (!interactive) {
@@ -79,8 +91,8 @@ static int run(int argc, char **argv) {
 		return 0;
 	}
 
-	Config config;
 	Tui tui;
+	tui.applyTheme(config.theme);
 	if (input.empty()) {
 		input = tui.startScreen(config.homepage);
 		if (input.empty()) {
@@ -98,7 +110,7 @@ static int run(int argc, char **argv) {
 
 	auto load_page = [&](const std::string &target, const std::string *post_body = nullptr,
 	                     const std::string &content_type = {}) {
-		client.setVersion(config.http_version);
+		apply_client_config(client, config);
 		std::string clean_url;
 		std::string new_fragment;
 		split_fragment(target, clean_url, new_fragment);
@@ -146,7 +158,14 @@ static int run(int argc, char **argv) {
 			std::string target = action.is_address
 				? action.target
 				: resolve_url(current_url, action.target);
-			DownloadResult download = download_url(target, action.filename, config.http_version);
+			DownloadOptions options;
+			options.connect_timeout_seconds = config.connect_timeout;
+			options.low_speed_time_seconds = config.transfer_timeout;
+			options.max_redirects = config.max_redirects;
+			options.user_agent = config.user_agent;
+			options.allow_private_addresses = config.allow_private_addresses;
+			DownloadResult download = download_url(target, action.filename,
+			                                       config.http_version, options);
 			if (download.ok) {
 				tui.notify("Saved to " + download.path);
 			} else {

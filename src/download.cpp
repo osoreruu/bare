@@ -22,6 +22,8 @@ struct WriteContext {
 
 constexpr long default_connect_timeout_seconds = 10;
 constexpr long default_low_speed_time_seconds = 30;
+constexpr long default_max_redirects = 5;
+constexpr const char *default_user_agent = "BareBrowser/0.2 (contact@example.com)";
 
 int hexValue(char c) {
 	if (c >= '0' && c <= '9') return c - '0';
@@ -186,11 +188,27 @@ DownloadResult download_url(const std::string &url, const std::string &destinati
 	long low_speed_time = options.low_speed_time_seconds > 0
 		? options.low_speed_time_seconds
 		: default_low_speed_time_seconds;
+	long max_redirects = options.max_redirects >= 0
+		? options.max_redirects
+		: default_max_redirects;
+	std::string user_agent;
+	for (char c : options.user_agent) {
+		if (c != '\r' && c != '\n') {
+			user_agent.push_back(c);
+		}
+	}
+	if (user_agent.empty()) {
+		user_agent = default_user_agent;
+	}
 
 	curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-	curl_easy_setopt(curl, CURLOPT_USERAGENT, "BareBrowser/0.2 (contact@example.com)");
-	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-	curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
+	curl_easy_setopt(curl, CURLOPT_USERAGENT, user_agent.c_str());
+	if (max_redirects > 0) {
+		curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+		curl_easy_setopt(curl, CURLOPT_MAXREDIRS, max_redirects);
+	} else {
+		curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+	}
 	curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
 	curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
 	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);

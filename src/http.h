@@ -37,6 +37,8 @@ public:
 	FetchResult post(const std::string &url, const std::string &body,
 	                 const std::string &content_type = "application/x-www-form-urlencoded");
 	void setVersion(const std::string &version);
+	void setUserAgent(const std::string &user_agent);
+	void setMaxRedirects(long max_redirects);
 	void setAllowPrivateAddresses(bool allow);
 	void setTimeouts(long connect_timeout_seconds, long transfer_timeout_seconds);
 	void setMaxResponseBytes(size_t bytes);
@@ -44,6 +46,8 @@ public:
 private:
 	CURL *curl_ = nullptr;
 	std::string version_ = "auto";
+	std::string user_agent_ = "BareBrowser/0.2 (contact@example.com)";
+	long max_redirects_ = 5;
 	long connect_timeout_seconds_ = 10;
 	long transfer_timeout_seconds_ = 30;
 	bool allow_private_addresses_ = false;

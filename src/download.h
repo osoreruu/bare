@@ -10,6 +10,8 @@ struct DownloadResult {
 struct DownloadOptions {
 	long connect_timeout_seconds = 10;
 	long low_speed_time_seconds = 30;
+	long max_redirects = 5;
+	std::string user_agent = "BareBrowser/0.2 (contact@example.com)";
 	bool allow_private_addresses = false;
 };
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(bare VERSION 0.2.2 LANGUAGES CXX)
+project(bare VERSION 0.2.3 LANGUAGES CXX)
 add_executable(bare 
 	src/main.cpp
 	src/parser.cpp
@@ -56,6 +56,7 @@ if(BARE_BUILD_TESTS)
 		src/parser_controls.cpp
 		src/parser_helpers.cpp
 		src/tui_text.cpp
+		src/tui_layout.cpp
 		src/url.cpp
 	)
 	target_include_directories(bare_regression PRIVATE src)

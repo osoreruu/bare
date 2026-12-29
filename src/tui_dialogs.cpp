@@ -47,7 +47,7 @@ std::string tuiBrowseList(const std::string &title,
 			attr_t attributes = A_NORMAL;
 			short pair = 0;
 			if (index == selected_item) {
-				attributes = A_BOLD;
+				attributes = hasColors ? A_BOLD : A_REVERSE;
 				pair = 3;
 			}
 			if (hasColors && pair != 0) {
@@ -172,7 +172,7 @@ bool tuiMultiSelect(const std::string &title,
 			attr_t attributes = A_NORMAL;
 			short pair = 0;
 			if (index == selected_item) {
-				attributes = A_BOLD;
+				attributes = hasColors ? A_BOLD : A_REVERSE;
 				pair = 3;
 			}
 			if (hasColors && pair != 0) {

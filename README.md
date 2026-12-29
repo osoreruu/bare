@@ -31,11 +31,13 @@ pipeline-friendly HTML-to-text converter.
 - **Form support** for GET and POST with `application/x-www-form-urlencoded`, `multipart/form-data`, and `text/plain`; text fields, passwords, textareas, checkboxes, radio buttons, single/multiple selects, buttons, hidden and disabled controls, and external `form="id"` association
 - **Session cookies** handled by a persistent libcurl handle
 - **HTTP protocol selection** in settings: auto, HTTP/0.9, 1.0, 1.1, 2 (TCP), and 3 (UDP/QUIC)
+- **Visual customization** in settings: themes (`default`, `mono`, `green`, `amber`, `ocean`), link underlines, status-bar hints, tab width, and centered page width
+- **Network customization** in settings: connect/transfer timeouts, redirect limit, response-size cap, custom User-Agent, and opt-in private-network access
 - **UTF-8 and wide-character TUI** with display-width-aware wrapping and terminal resize handling
 - **Start screen** with logo, URL input, and pre-filled homepage
 - **Persistent bookmarks and history** stored under the XDG directories, with rollback and error notices on save failure
 - **History toggle** in settings to stop recording visited pages (incognito-like); existing history is left on disk
-- **In-app settings editor** (`o`) for homepage, download directory, history limit, history recording, and HTTP version
+- **Scrollable in-app settings editor** (`o`) for browsing, privacy, network, and visual options with validation
 - **File downloads** (`d`/`D`) with streaming `.part` files and atomic rename
 - **Atomic state writes** for config, bookmarks, and history via temporary files
 - **Non-interactive pipeline mode** for scripted HTML-to-text extraction
@@ -43,10 +45,10 @@ pipeline-friendly HTML-to-text converter.
 
 ## Hardening and correctness
 
-- Networking accepts only `http` and `https` for requests and redirects; responses are capped at 32 MiB.
+- Networking accepts only `http` and `https` for requests and redirects; responses are capped at 32 MiB by default (`max_response_mb`).
 - HTTP requests treat any final non-2xx status (for example 404 or 500) as an error, including after redirects; downloads also report HTTP status failures.
-- SSRF protection rejects non-global destination addresses (loopback, private, link-local/metadata, CGNAT, multicast, IPv4-mapped, and similar IPv6 ranges) before a socket is opened, for page loads, redirects, and downloads. Local/private addresses are blocked by default.
-- Page fetches time out after 30 s total (10 s to connect); downloads allow large files but abort after 30 s below 1 byte/sec.
+- SSRF protection rejects non-global destination addresses (loopback, private, link-local/metadata, CGNAT, multicast, IPv4-mapped, and similar IPv6 ranges) before a socket is opened, for page loads, redirects, and downloads. Local/private addresses are blocked by default; `allow_private_addresses=1` is an explicit opt-in for local network browsing.
+- Page fetches default to a 30 s total timeout and 10 s connect timeout; downloads allow large files but default to aborting after 30 s below 1 byte/sec. Both are configurable with `connect_timeout` and `transfer_timeout`.
 - Control and ANSI escape bytes are stripped from page text, attributes, form labels, and `textarea`.
 - Parsing recurses only 256 DOM levels deep; `parseSize` rejects malformed values and guards overflow.
 - URL resolution follows RFC dot-segment removal, preserves trailing slashes, and replaces form GET queries.
@@ -61,7 +63,7 @@ pipeline-friendly HTML-to-text converter.
 | --- | --- |
 | Language | C++20 |
 | Source files | 23 `.cpp` modules + 19 `.h` headers (plus `tests/regression.cpp`) |
-| Code size | ~3,800 lines of source |
+| Code size | ~5,300 lines of source (excluding tests) |
 | Parser | Lexbor HTML5 |
 | Networking | libcurl with HTTP/2 and HTTP/3 support |
 | Terminal UI | ncursesw with UTF-8 rendering |
@@ -107,7 +109,7 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-The regression test suite spins up local loopback servers to verify HTTP status handling, SSRF blocking, timeouts, response-size limits, POST headers/bodies, download cleanup, plus parser/form/URL/persistence coverage.
+The regression test suite spins up local loopback servers to verify HTTP status handling, SSRF blocking, timeouts, response-size limits, redirect limits, custom User-Agent propagation, POST headers/bodies, download cleanup, config parsing/saving, layout tabbing/wrapping, plus parser/form/URL/persistence coverage.
 
 For a local test build without installing:
 
@@ -159,15 +161,31 @@ This mode runs the HTML parser and normalizer and exits without starting ncurses
 
 ## Settings
 
-Open the settings screen with `o`:
+Open the scrollable settings screen with `o`. Use `Tab`/arrows to move between fields, `Left`/`Right` or `Space` to change choices/toggles, `Enter` to save, and `Esc` to cancel.
+
+General and network options:
 
 - **Homepage** — pre-filled URL on the start screen
 - **Download dir** — default directory for downloads
-- **History limit** — maximum number of saved history entries
+- **User agent** — custom `User-Agent` header sent for page loads and downloads
 - **HTTP version** — `auto`, `0.9`, `1.0`, `1.1`, `2`, or `3`
-- **Save history** — checkbox to enable/disable history recording (`save_history=1`/`0`); turn off for incognito-like browsing without adding new entries
+- **Connect timeout (s)** — TCP connect timeout, 1–3600 seconds (default 10)
+- **Transfer timeout (s)** — page transfer total timeout and download low-speed timeout, 1–86400 seconds (default 30)
+- **Max redirects** — 0–100 redirect hops (default 5; `0` disables redirect following)
+- **Max response (MiB)** — maximum page response body, 1–4096 MiB (default 32)
+- **Allow private network** — opt-in bypass of the SSRF address guard for loopback/LAN browsing (default off)
 
-When saving settings changes history options and the history file cannot be written, the config is still saved and the page shows a notice that history was not saved.
+History and visual options:
+
+- **Save history** — enable/disable history recording (`save_history=1`/`0`); turn off for incognito-like browsing without adding new entries
+- **History limit** — maximum number of saved history entries (default 500)
+- **Theme** — `default`, `mono` (no colors), `green`, `amber`, or `ocean`
+- **Underline links** — toggle link underlines
+- **Status hints** — toggle the keybinding hint text in the status bar
+- **Tab width** — tab display width, 1–16 spaces (default 4)
+- **Page width** — maximum content width in columns, 0–1000, or `0` for full terminal width; narrower pages are centered
+
+Settings are loaded for both interactive and plain pipeline modes, and changes apply to subsequent page loads, downloads, and rendering. When saving settings changes history options and the history file cannot be written, the config is still saved and the page shows a notice that history was not saved.
 
 Settings are stored at:
 
@@ -194,7 +212,7 @@ src/
 ├── file_io.cpp           atomic temp-file writer for state files
 ├── url.cpp               URL normalization and resolution
 ├── download.cpp          streaming downloads and atomic file writes
-├── config.cpp            persisted configuration
+├── config.cpp            persisted configuration and option parsing
 ├── history.cpp           persisted navigation history
 ├── bookmarks.cpp         persisted bookmarks
 ├── tui.cpp               ncurses lifecycle and colors

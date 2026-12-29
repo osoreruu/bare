@@ -19,6 +19,6 @@ struct Layout {
 };
 
 std::wstring formatControl(const Document &doc, int index);
-Layout buildLayout(const Document &doc, int screen_width);
+Layout buildLayout(const Document &doc, int screen_width, int tab_width = 4);
 
 } // namespace tui_detail

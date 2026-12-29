@@ -35,10 +35,12 @@ public:
 	TuiAction show(Document &doc, const std::string &url, const std::string &fragment,
 	               Bookmarks &bookmarks, History &history, Config &config);
 	void notify(const std::string &message);
+	void applyTheme(const std::string &theme);
 
 private:
 	bool configScreen(Config &config);
 
+	bool color_capable_ = false;
 	bool has_colors_ = false;
 	std::string notice_;
 };

@@ -11,6 +11,8 @@ namespace {
 constexpr size_t default_max_response_bytes = size_t{32} * 1024 * 1024;
 constexpr long default_connect_timeout_seconds = 10;
 constexpr long default_transfer_timeout_seconds = 30;
+constexpr long default_max_redirects = 5;
+constexpr const char *default_user_agent = "BareBrowser/0.2 (contact@example.com)";
 
 struct WriteContext {
 	std::string *buffer = nullptr;
@@ -249,6 +251,20 @@ void HttpClient::setVersion(const std::string &version) {
 	version_ = valid_http_version(version) ? version : "auto";
 }
 
+void HttpClient::setUserAgent(const std::string &user_agent) {
+	std::string clean;
+	for (char c : user_agent) {
+		if (c != '\r' && c != '\n') {
+			clean.push_back(c);
+		}
+	}
+	user_agent_ = clean.empty() ? default_user_agent : clean;
+}
+
+void HttpClient::setMaxRedirects(long max_redirects) {
+	max_redirects_ = max_redirects >= 0 ? max_redirects : default_max_redirects;
+}
+
 void HttpClient::setAllowPrivateAddresses(bool allow) {
 	allow_private_addresses_ = allow;
 }
@@ -281,9 +297,13 @@ FetchResult HttpClient::perform(const std::string &url, const std::string *body,
 	// curl_easy_reset сохраняет cookie-движок и соединения.
 	curl_easy_reset(curl_);
 	curl_easy_setopt(curl_, CURLOPT_URL, url.c_str());
-	curl_easy_setopt(curl_, CURLOPT_USERAGENT, "BareBrowser/0.2 (contact@example.com)");
-	curl_easy_setopt(curl_, CURLOPT_FOLLOWLOCATION, 1L);
-	curl_easy_setopt(curl_, CURLOPT_MAXREDIRS, 5L);
+	curl_easy_setopt(curl_, CURLOPT_USERAGENT, user_agent_.c_str());
+	if (max_redirects_ > 0) {
+		curl_easy_setopt(curl_, CURLOPT_FOLLOWLOCATION, 1L);
+		curl_easy_setopt(curl_, CURLOPT_MAXREDIRS, max_redirects_);
+	} else {
+		curl_easy_setopt(curl_, CURLOPT_FOLLOWLOCATION, 0L);
+	}
 	curl_easy_setopt(curl_, CURLOPT_ACCEPT_ENCODING, "");
 	curl_easy_setopt(curl_, CURLOPT_COOKIEFILE, "");
 	curl_easy_setopt(curl_, CURLOPT_NOSIGNAL, 1L);

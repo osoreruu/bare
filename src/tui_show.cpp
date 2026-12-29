@@ -34,7 +34,14 @@ TuiAction makeAction(TuiActionType type, std::string target = {},
 TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fragment,
                     Bookmarks &bookmarks, History &history, Config &config) {
 	Document &page = doc;
-	Layout layout = buildLayout(page, COLS);
+	auto contentWidth = [&]() {
+		int width = COLS;
+		if (config.page_width > 0) {
+			width = std::min(width, config.page_width);
+		}
+		return std::max(1, width);
+	};
+	Layout layout = buildLayout(page, contentWidth(), config.tab_width);
 	int top = 0;
 	int selected = -1;
 	std::string notice = notice_;
@@ -168,7 +175,7 @@ TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fr
 	};
 
 	auto refreshLayout = [&]() {
-		layout = buildLayout(page, COLS);
+		layout = buildLayout(page, contentWidth(), config.tab_width);
 		clampTop();
 	};
 
@@ -262,7 +269,12 @@ TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fr
 
 	while (true) {
 		clampTop();
-		tuiRenderPage(page, layout, top, selected, link_count, notice, url, has_colors_);
+		int content_left = std::max(0, (COLS - contentWidth()) / 2);
+		RenderOptions render_options;
+		render_options.underline_links = config.underline_links;
+		render_options.status_hints = config.status_hints;
+		tuiRenderPage(page, layout, top, selected, link_count, notice, url,
+		              has_colors_, render_options, content_left);
 
 		wint_t ch = 0;
 		if (get_wch(&ch) == ERR) {
@@ -371,6 +383,8 @@ TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fr
 		}
 		if (ch == L'o') {
 			if (configScreen(config)) {
+				applyTheme(config.theme);
+				refreshLayout();
 				history.setEnabled(config.save_history);
 				if (!history.setLimit(static_cast<size_t>(config.history_limit))) {
 					notice = "Settings saved, but history not saved: " +
