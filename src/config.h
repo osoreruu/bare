@@ -15,6 +15,11 @@ struct Config {
 	int max_response_mb = 32;
 	int max_redirects = 5;
 	bool allow_private_addresses = false;
+	bool tor_enabled = false;
+	std::string tor_proxy_host = "127.0.0.1";
+	int tor_proxy_port = 9050;
+	std::string tor_bridge_mode = "auto";
+	std::string tor_manual_bridges;
 	ProtocolSettings protocols;
 	std::string theme = "default";
 	bool underline_links = true;

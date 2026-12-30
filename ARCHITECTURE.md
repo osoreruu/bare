@@ -1,28 +1,30 @@
 # Architecture
 
-`bare` is a single-process C++20 terminal browser. `main.cpp` owns the session
-state and drives a small set of independent modules: networking, response
-formatting, HTML extraction, persistence, and ncursesw UI. The same response
-formatter and extraction code are used for interactive pages and
+`bare` is a single-process C++20 terminal browser (with an optional managed
+`tor` child process) that `main.cpp` wires together. The session state drives a
+small set of independent modules: networking, Tor process/bridge management,
+response formatting, HTML extraction, persistence, and ncursesw UI. The same
+response formatter and extraction code are used for interactive pages and
 non-interactive pipeline output.
 
 ## Major modules
 
 | Module | Responsibility | Main dependencies |
 | --- | --- | --- |
-| `main.cpp` | Process wiring, config-driven `HttpClient`/download setup for both interactive and pipeline modes, interactive/non-interactive mode selection, navigation loop, back stack, GET target cleanup, Gemini input prompt loop, action dispatch. | All public module headers, libcurl global init, POSIX tty check. |
-| `http.{h,cpp}` | `HttpClient`: one persistent libcurl easy handle for HTTP(S), FTP(S), SFTP/SCP, and Gopher(S) page GET (POST only for HTTP/HTTPS), cookies, redirects, HTTP version selection, protocol allowlists narrowed by configured protocol settings (HTTP/HTTPS redirects only), disabled-scheme rejection before transport, non-2xx HTTP status rejection, SSRF socket guard for public addresses, configurable User-Agent/redirect limit/timeouts, response size cap (32 MiB default), MIME capture, and dispatch for native schemes. | libcurl, POSIX sockets for the open-socket callback, `native`, `protocols`, `url`. |
+| `main.cpp` | Process wiring, config-driven `HttpClient`/download setup for both interactive and pipeline modes, `TorManager` ownership (`ensureRunning` before HTTP(S)/`tor://` loads and downloads, `stop` when Tor is disabled), interactive/non-interactive mode selection, navigation loop, back stack, GET target cleanup, Gemini input prompt loop, action dispatch. | All public module headers, libcurl global init, POSIX tty check. |
+| `http.{h,cpp}` | `HttpClient`: one persistent libcurl easy handle for HTTP(S), FTP(S), SFTP/SCP, and Gopher(S) page GET (POST only for HTTP/HTTPS), cookies, redirects, HTTP version selection, protocol allowlists narrowed by configured protocol settings (HTTP/HTTPS redirects only), disabled-scheme rejection before transport, `.onion`/`tor://` Tor gating and routing through `socks5h://`, non-2xx HTTP status rejection, SSRF socket guard for public addresses (loopback exception only for an active Tor SOCKS connection), configurable User-Agent/redirect limit/timeouts, response size cap (32 MiB default), MIME capture, and dispatch for native schemes. | libcurl, POSIX sockets for the open-socket callback, `native`, `protocols`, `url`. |
+| `tor.{h,cpp}` | `TorManager` and Tor helpers: distro install hints from `/etc/os-release`; obfs4 bridge-line normalization/validation; `torrc` generation (`DataDirectory`, `SocksPort`, `Log notice file`, `ClientOnly 1`, `AvoidDiskWrites 1`, `ClientTransportPlugin obfs4 exec ...`, `UseBridges`/`Bridge`); on-demand local `tor -f torrc` spawn with listener readiness polling, reuse of an already open SOCKS listener, signature-based restart, and child stop; Moat auto-bridge HTTPS request cached in `$XDG_CONFIG_HOME/bare/tor/auto-bridges`; bounded sanitized log tails in errors. | libcurl, POSIX fork/exec/signals/sockets, `file_io`, `config`. |
 | `native.{h,cpp}` | Native protocol clients for `gemini://` (OpenSSL TLS, default 1965), `spartan://` (TCP, default 300), `finger://` (TCP, default 79), `file://` (local regular files and directory listings), and optional `smb://` via libsmbclient. Parses native URLs, resolves hosts and checks every resolved address against the public-address guard before connecting, streams bodies with response-size caps and timeouts, applies directory-listing and hidden-file display options, and enforces native redirect rules. | OpenSSL, POSIX sockets/`getaddrinfo`, optional libsmbclient, `http` address predicate, `url`, `content`. |
 | `content.{h,cpp}` | Converts response bytes and MIME type into a renderable `Document`: charset decoding for non-UTF-8 bodies, Lexbor HTML parsing, gemtext/Spartan rendering with links, Gopher menu rendering, FTP/file/SMB directory-listing HTML (FTP listing interpretation gated by `ContentOptions`), plain-text preformatted rendering, binary-content placeholders, and MIME inference when a protocol supplies no content type. | Lexbor via `parser`, `url`, `charset`. |
 | `charset.{h,cpp}` | Charset detection and conversion for response bodies: `Content-Type` charset, BOM, HTML/XML meta charset, UTF-8 validation, and uchardet detection; non-UTF-8 bodies are converted to UTF-8. Binary bodies with NUL bytes are left untouched. | ICU (ucnv), uchardet. |
-| `download.{h,cpp}` | `download_url` and `suggested_filename`: streaming file download to a unique `.part.XXXXXX` file, protocol enablement check before temp-file creation, SSRF socket guard for libcurl protocols, native fetch dispatch for native schemes, HTTP status checks, configurable timeout/stall/redirect/User-Agent options, protocol checks, safe filename generation, atomic rename. Native downloads stream through `native_fetch` without the page response cap and use an idle transfer deadline. | libcurl, POSIX `mkstemp`/`fdopen`/sockets, `http` protocol/version/guard helpers, `native`, `protocols`, `url`. |
+| `download.{h,cpp}` | `download_url` and `suggested_filename`: streaming file download to a unique `.part.XXXXXX` file, protocol enablement check before temp-file creation, `.onion`/`tor://` gating and `socks5h://` routing from `DownloadOptions`, SSRF socket guard for libcurl protocols, native fetch dispatch for native schemes, HTTP status checks, configurable timeout/stall/redirect/User-Agent options, protocol checks, safe filename generation, atomic rename. Native downloads stream through `native_fetch` without the page response cap and use an idle transfer deadline. | libcurl, POSIX `mkstemp`/`fdopen`/sockets, `http` protocol/version/guard helpers, `native`, `protocols`, `url`. |
 | `parser.{h,cpp}`, `parser_internal.h`, `parser_helpers.*`, `parser_controls.cpp` | Parse raw HTML with Lexbor into a `Document`: readable text, byte-offset links/anchors, forms and form controls. Pre-scans forms and IDs for external `form="id"` association, records multiple-select state, caps DOM traversal at 256 levels, and removes control characters from extracted text/attributes. | Lexbor HTML/dom APIs. |
 | `forms.{h,cpp}` | Build form submissions (`FormSubmission` body plus content type) from `Document` controls: URL-encoded, `multipart/form-data`, and `text/plain`; respects disabled controls, radio/checkbox state, single/multiple selects, activated submit buttons, and external form association. | `parser` data types. |
-| `url.{h,cpp}` | Normalize user-entered addresses, resolve relative links (paths, queries, fragments, dot segments), split URL fragments, extract schemes, and percent-encode/decode components. | C++ standard library only. |
+| `url.{h,cpp}` | Normalize user-entered addresses, resolve relative links (paths, queries, fragments, dot segments), split URL fragments, extract schemes, detect `.onion` hosts (userinfo/port/case/trailing-dot aware), rewrite `tor://` to `http://`, and percent-encode/decode components. | C++ standard library only. |
 | `normalizer.{h,cpp}` | Clean pipeline text: remove CR/tab and collapse more than two consecutive newlines. | C++ standard library. |
 | `entities.{h,cpp}` | Auxiliary HTML-entity decoding helper. Current browser flow relies on Lexbor's built-in HTML5 entity parsing; this helper is not on the main page path. | Lexbor. |
 | `file_io.{h,cpp}` | `write_file_atomic`: create parent directories, write content to a unique temporary file in the target directory, close it, and rename over the destination; removes temporary files on failure. | POSIX file APIs, `std::filesystem`. |
-| `config.{h,cpp}` | `Config`: load/save and validate settings (`homepage`, `download_dir`, `user_agent`, `history_limit`, `save_history`, `http_version`, `connect_timeout`, `transfer_timeout`, `max_response_mb`, `max_redirects`, `allow_private_addresses`, protocol family toggles (`enable_ftp`, `enable_sftp`, `enable_gopher`, `enable_gemini`, `enable_spartan`, `enable_finger`, `enable_file`, `enable_smb`), `directory_listing`, `show_hidden_files`, `theme`, `underline_links`, `status_hints`, `tab_width`, `page_width`) under `$XDG_CONFIG_HOME/bare/config` or `~/.config/bare/config`; writes defaults on first run. | `file_io`, `protocols`. |
+| `config.{h,cpp}` | `Config`: load/save and validate settings (`homepage`, `download_dir`, `user_agent`, `history_limit`, `save_history`, `http_version`, `connect_timeout`, `transfer_timeout`, `max_response_mb`, `max_redirects`, `allow_private_addresses`, Tor keys (`tor_enabled`, `tor_proxy_host`, `tor_proxy_port`, `tor_bridge_mode`, `tor_manual_bridges` with `\n` newline escaping), protocol family toggles (`enable_ftp`, `enable_sftp`, `enable_gopher`, `enable_gemini`, `enable_spartan`, `enable_finger`, `enable_file`, `enable_smb`), `directory_listing`, `show_hidden_files`, `theme`, `underline_links`, `status_hints`, `tab_width`, `page_width`) under `$XDG_CONFIG_HOME/bare/config` or `~/.config/bare/config`; writes defaults on first run. | `file_io`, `protocols`. |
 | `protocols.h` | Header-only `ProtocolSettings`: protocol-family enable flags, directory-listing/hidden-file flags, and case-insensitive `allows(scheme)` shared by HTTP, download, and config. | standard library. |
 | `bookmarks.{h,cpp}`, `history.{h,cpp}` | In-memory bookmark/history lists backed by line-oriented files under `$XDG_STATE_HOME/bare/` or `~/.local/state/bare/`; history deduplicates, prepends, enforces its limit, and can disable recording. Mutations return status, roll back on save failure, and expose `lastError()`. | `file_io`. |
 | `tui.{h,cpp}` | `Tui` lifecycle: locale setup, ncurses initialization/signal restore, `endwin` on destruction, theme palette application (`default`, `mono`, `green`, `amber`, `ocean`), transient notices. | ncursesw, `Config` theme validation. |
@@ -30,7 +32,7 @@ non-interactive pipeline output.
 | `tui_show.cpp` | Main page interaction loop: viewport scrolling, selection of links/controls, form editing including a multiple-select dialog, bookmarks/history/settings/download prompts, live theme/layout refresh, save-failure notices, and production of a `TuiAction` for `main`. | ncursesw, layout/render/input/dialog modules, `forms`, `download` filename helper. |
 | `tui_layout.{h,cpp}`, `tui_render.cpp` | Convert `Document` text and controls into wrapped visual lines with link/control IDs using configured tab/page width, then render the visible viewport centered if narrower and status bar with configured links/status hints and colors/attributes. | ncursesw, `tui_text`. |
 | `tui_text.{h,cpp}` | UTF-8 decode/encode, display-column width, width-aware fitting/truncation/tail clipping, control-character display sanitizing. | C++/C wide-character APIs (`wcwidth`). |
-| `tui_input.cpp`, `tui_dialogs.cpp`, `tui_settings.cpp` | Inline text/password prompt, scrollable bookmark/history list with deletion error reporting, multiple-select dialog, and generic scrollable settings editor for text/integer/choice/toggle fields with bounded validation and atomic config save. | ncursesw, `tui_text`, `Config`, callbacks passed by `tui_show`. |
+| `tui_input.cpp`, `tui_dialogs.cpp`, `tui_settings.cpp` | Inline text/password prompt, scrollable bookmark/history list with deletion error reporting, multiple-select dialog, and tabbed scrollable settings editor (General, Network, Tor, Protocols, History, Display; `PgUp`/`PgDn` or `Ctrl-B`/`Ctrl-F`) for text/integer/choice/toggle/multiline fields, with conditional Tor sub-settings, bounded validation, bridge normalization, and atomic config save. | ncursesw, `tui_text`, `Config`, `tor` bridge helpers, callbacks passed by `tui_show`. |
 
 ## Protocol and security boundaries
 
@@ -45,6 +47,30 @@ non-interactive pipeline output.
   restricted to `http,https` with `CURLOPT_REDIR_PROTOCOLS_STR`.
   `CURLOPT_OPENSOCKETFUNCTION` validates the destination address before libcurl
   creates every socket, including redirects and FTP data connections.
+- **Tor, `.onion`, and `tor://`**: `.onion` and `tor://` page loads/downloads
+  require `tor_enabled`; `tor://` is rewritten to `http://` and both forms are
+  accepted only for HTTP(S), otherwise the request fails with an explicit error
+  before transport/temp-file work. When Tor is enabled, every HTTP(S) request
+  uses `CURLOPT_PROXY=socks5h://host:port` (remote DNS) with `CURLOPT_NOPROXY`
+  cleared, while redirect protocols remain restricted to `http,https`. The
+  open-socket guard still blocks non-public destinations by default; loopback
+  is allowed only when `guard->allow_loopback` is set for an active Tor proxy
+  connection, so a remote Tor proxy on a private LAN requires the normal
+  private-address opt-in. `TorManager` permits spawning local `tor` only for
+  local listener hosts, rejects wildcard hosts (`0.0.0.0`/`::`) in config/UI
+  and generation so the SOCKS listener is not exposed, and reuses an existing
+  TCP listener without taking ownership or killing it. Generated `torrc` uses
+  `ClientOnly 1`, `SocksPort`, `DataDirectory`, `Log`, and either
+  `UseBridges 0` or `ClientTransportPlugin obfs4 exec` + validated `Bridge
+  obfs4` lines. Bridge lines require a `host:port` address, numeric port
+  1–65535, 40-hex fingerprint, and non-empty `cert=`; control characters are
+  rejected. Auto-bridge Moat requests are fixed HTTPS-only endpoints with
+  redirect restriction to HTTPS, timeouts, and a 1 MiB body cap; fetched lines
+  are cached atomically in `$XDG_CONFIG_HOME/bare/tor/auto-bridges`. The child
+  is spawned with `fork`/`execl` (no shell) and stopped on disable, config
+  change, or `TorManager` destruction. Readiness waits for the SOCKS listener
+  socket to open rather than full Tor bootstrap, so the first request may still
+  fail while Tor connects.
 - **Charset handling**: `document_from_response` decodes non-UTF-8 response
   bodies through `decode_response_body`. Detection order is the charset in the
   `Content-Type`, a BOM, an HTML/XML meta charset, UTF-8 validation, then
@@ -115,6 +141,12 @@ non-interactive pipeline output.
 - **Temporary files**: state writes use a unique temp file in the destination
   directory and rename it only after a successful write and close. Download
   temp files are removed on any failure and renamed only on success.
+- **Tor child process**: `TorManager` owns only the child it spawned (`pid_`);
+  `stop()` sends `SIGTERM`, waits up to 3 seconds, then sends `SIGKILL` and
+  reaps it. The child calls `setsid()` and redirects stdin/stdout/stderr to
+  `/dev/null` and the Tor log before `execl`. An externally running Tor/SOCKS
+  listener that is merely reused is never signaled. `TorManager` is stack
+  owned in `main` and its destructor stops a managed child before exit.
 - **TUI**: the `Tui` object owns the ncurses lifecycle (`initscr` -> `endwin`)
   and is constructed once in interactive mode. It receives references to
   `Document`, `Config`, `Bookmarks`, and `History` only for the duration of a
@@ -132,7 +164,8 @@ non-interactive pipeline output.
 1. **Interactive page load**: `main` loads `Config`, applies its networking
    options to `HttpClient`, selects the configured theme, optionally asks
    `Tui::startScreen` for an address, normalizes it with `normalize_input_url`,
-   splits off any fragment, and calls `HttpClient::get`/`post`. For native
+   splits off any fragment, and (for HTTP(S)/`tor://` with Tor enabled) calls
+   `TorManager::ensureRunning` before `HttpClient::get`/`post`. For native
    Gemini input results, `main` prompts through `tuiPromptInput` (masked for
    `11`) and retries with a percent-encoded query, up to two prompts. The
    returned raw bytes and MIME type go through `document_from_response`,
@@ -154,10 +187,11 @@ non-interactive pipeline output.
    metadata where the protocol supplies it; file/SMB/FTP fall back to path
    extension inference.
 4. **Downloads**: `tui_show` chooses the current page or selected link and
-   prompts for a destination; `main` resolves the target, builds
-   `DownloadOptions` from `Config`, and calls `download_url`, which validates
-   the scheme, streams into a temp file (libcurl or `native_fetch`), and
-   atomically renames. Success/failure is shown via `Tui::notify`.
+   prompts for a destination; `main` resolves the target, ensures Tor is
+   running for HTTP(S)/`tor://` downloads, builds `DownloadOptions` from
+   `Config` including Tor proxy fields, and calls `download_url`, which
+   validates the scheme, streams into a temp file (libcurl or `native_fetch`),
+   and atomically renames. Success/failure is shown via `Tui::notify`.
 5. **Persistence**: `Config::save`, `Bookmarks::save`, and `History::save`
    serialize in-memory state and call `write_file_atomic`; startup
    constructors load existing files and create parent directories as needed.
@@ -168,7 +202,8 @@ non-interactive pipeline output.
    network/protocol/listing options are applied on subsequent loads and
    downloads (the current page is not re-rendered).
 6. **Pipeline mode**: when stdin or stdout is not a tty, `main` still loads
-   `Config` and applies its network options, reads an address, fetches once with
+   `Config` and applies its network options, reads an address, ensures Tor is
+   running for HTTP(S)/`tor://` targets when enabled, fetches once with
    `HttpClient`, converts the response with `document_from_response`, runs
    `normalizer`, and writes text to stdout. Gemini input-required responses are
    reported as an error because pipeline mode cannot prompt. Lexbor already
@@ -187,8 +222,13 @@ non-interactive pipeline output.
   output, and color/attribute handling.
 - **libsmbclient** (optional, detected by pkg-config `smbclient`) provides SMB
   file, directory, and authentication APIs behind `BARE_HAVE_SMB`.
-- CMake links the main executable against curl, OpenSSL, Lexbor, ncursesw, and
-  optional smbclient. The optional `bare_regression` target
-  (`-DBARE_BUILD_TESTS=ON`) links curl, OpenSSL, Lexbor, Threads, and optional
-  smbclient without ncurses; TUI text/layout helpers are exercised without
-  initializing a terminal.
+- **Tor and obfs4proxy** are optional runtime executables located through
+  `PATH` (not linked at build time): `tor` is spawned for managed Tor sessions
+  and `obfs4proxy` is referenced by `ClientTransportPlugin` in the generated
+  `torrc` when bridges are configured. Moat bridge discovery uses libcurl.
+- CMake links the main executable against curl, OpenSSL, Lexbor, ncursesw,
+  ICU, uchardet, and optional smbclient. The optional `bare_regression` target
+  (`-DBARE_BUILD_TESTS=ON`) links curl, OpenSSL, Lexbor, ICU, uchardet,
+  Threads, and optional smbclient without ncurses; TUI text/layout helpers are
+  exercised without initializing a terminal, and Tor routing is tested through
+  a loopback fake SOCKS5 server.

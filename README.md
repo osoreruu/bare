@@ -15,15 +15,16 @@
 
 `bare` is a keyboard-driven web browser for the terminal. It renders readable
 text from real HTML5 pages, supports links, forms, cookies, bookmarks, history,
-downloads, and persistent settings, while staying small enough to build from a
-handful of C++ source files.
+downloads, persistent settings, and optional Tor/obfs4 routing for `.onion` and
+`tor://` addresses, while staying small enough to build from a handful of C++
+source files.
 
 The browser uses **Lexbor** for spec-compliant HTML5 parsing and entity
 decoding, **libcurl** for HTTP(S)/FTP(S)/SFTP/SCP/Gopher(S), **OpenSSL** for
 native Gemini TLS, and **ncursesw** for wide-character UTF-8 rendering. Optional
-**libsmbclient** support enables SMB/CIFS browsing. It works both as an
-interactive full-screen TUI and as a plain pipeline-friendly text browser and
-extractor.
+**libsmbclient** support enables SMB/CIFS browsing; optional Tor routing uses the
+system `tor` and `obfs4proxy` tools. It works both as an interactive full-screen
+TUI and as a plain pipeline-friendly text browser and extractor.
 
 ## Features
 
@@ -33,7 +34,13 @@ extractor.
 - **Form support** for GET and POST with `application/x-www-form-urlencoded`, `multipart/form-data`, and `text/plain`; text fields, passwords, textareas, checkboxes, radio buttons, single/multiple selects, buttons, hidden and disabled controls, and external `form="id"` association
 - **Multi-protocol browsing**: `http://`, `https://`, `ftp://`, `ftps://`,
   `sftp://`, `scp://`, `gopher://`, `gophers://`, `gemini://`, `spartan://`,
-  `finger://`, `file://` (local files and directories), and optional `smb://`
+  `finger://`, `file://` (local files and directories), optional `smb://`, and
+  `tor://` / `.onion` through Tor
+- **Tor and obfs4 support**: `.onion` and `tor://` URLs require Tor; when Tor is
+  enabled all HTTP(S) loads and downloads are routed through `socks5h://`. `bare`
+  can manage a local `tor` process, fetch obfs4 bridges automatically from Tor
+  Project Moat (cached locally), or accept a multi-line list of manual
+  `Bridge obfs4 ...` lines using `obfs4proxy`
 - **Protocol-aware rendering**: HTML through Lexbor, gemtext and Spartan text
   with clickable links, Gopher menus, FTP/file/SMB directory listings, plain
   text, and binary-content placeholders
@@ -50,7 +57,7 @@ extractor.
 - **Start screen** with logo, URL input, and pre-filled homepage
 - **Persistent bookmarks and history** stored under the XDG directories, with rollback and error notices on save failure
 - **History toggle** in settings to stop recording visited pages (incognito-like); existing history is left on disk
-- **Scrollable in-app settings editor** (`o`) for browsing, privacy, network, protocol, and visual options with validation
+- **Tabbed in-app settings editor** (`o`) with General, Network, Tor, Protocols, History, and Display tabs, conditional Tor sub-settings, a multi-line manual bridge editor, validation, and atomic save
 - **File downloads** (`d`/`D`) for HTML, libcurl-backed, native, and `file://`
   resources with streaming `.part` files and atomic rename
 - **Atomic state writes** for config, bookmarks, and history via temporary files
@@ -64,6 +71,7 @@ extractor.
 - HTTP requests treat any final non-2xx status (for example 404 or 500) as an error, including after redirects; downloads also report HTTP status failures.
 - SSRF protection rejects non-global destination addresses (loopback, private, link-local/metadata, CGNAT, multicast, IPv4-mapped, and similar IPv6 ranges) before a socket is opened, for page loads, redirects, and downloads across libcurl and native protocols. Local/private addresses are blocked by default; `allow_private_addresses=1` is an explicit opt-in for local network browsing. SMB pre-resolves all host addresses and checks them before libsmbclient connects (see limitations in `ARCHITECTURE.md`).
 - Each non-HTTP(S) protocol family can be disabled in settings; disabled schemes fail with `protocol disabled: <scheme>` for page loads and downloads before any network or filesystem access. Disabling a family also removes its libcurl schemes from the transport allowlist.
+- **Tor routing**: `.onion` and `tor://` URLs require Tor to be enabled and support only HTTP(S); `tor://` is rewritten to `http://` for transport. When Tor is enabled, all HTTP(S) page loads and downloads use `socks5h://tor_proxy_host:tor_proxy_port` with remote DNS. The SSRF socket guard still blocks non-public destinations by default; loopback is permitted only for the configured Tor SOCKS proxy connection while Tor routing is active. Managed `tor` starts only for local listener hosts (wildcard `0.0.0.0`/`::` hosts are rejected), writes `ClientOnly 1` plus obfs4 transport/bridge lines to `torrc`, and stops its child process on disable or exit; an already listening SOCKS proxy is reused and left running. Auto bridge discovery uses fixed HTTPS-only endpoints with redirect restrictions, redirect/timeout limits, and a 1 MiB response cap; manual bridges are validated (`Bridge obfs4 <host:port> <40-hex fingerprint> cert=...`, with optional `Bridge ` prefix). Missing `tor`/`obfs4proxy` errors include an install hint based on `/etc/os-release`.
 - `file://` accepts only local hosts (`file:///path` or `file://localhost/path`), rejects userinfo and ports, and reads only regular files or directory listings. Directory URLs cannot be downloaded as files. `directory_listing=0` rejects `file://`/SMB directories and leaves FTP listings as plain text; `show_hidden_files=0` hides dot-prefixed entries in `file://` and SMB listings.
 - Native downloads use an idle transfer timeout while curl downloads keep the low-speed timeout; both finish through a unique temporary file and atomic rename. `smb://` requires a build with `BARE_HAVE_SMB`/libsmbclient and otherwise reports that SMB support is unavailable.
 - Page fetches default to a 30 s total timeout and 10 s connect timeout; downloads allow large files but default to aborting after 30 s below 1 byte/sec. Both are configurable with `connect_timeout` and `transfer_timeout`.
@@ -81,10 +89,11 @@ extractor.
 | Metric | Value |
 | --- | --- |
 | Language | C++20 |
-| Source files | 26 `.cpp` modules + 23 `.h` headers (plus `tests/regression.cpp`) |
-| Code size | ~8,000 lines of source (excluding tests) |
+| Source files | 27 `.cpp` modules + 24 `.h` headers (plus `tests/regression.cpp`) |
+| Code size | ~9,600 lines of source (excluding tests) |
 | Parser | Lexbor HTML5 |
-| Networking | libcurl (HTTP/2, HTTP/3, FTP(S), SFTP/SCP, Gopher(S)), OpenSSL, optional libsmbclient; ICU (ucnv) and uchardet for charset conversion/detection |
+| Networking | libcurl (HTTP/2, HTTP/3, FTP(S), SFTP/SCP, Gopher(S), SOCKS5h), OpenSSL, optional libsmbclient; ICU (ucnv) and uchardet for charset conversion/detection |
+| Tor runtime (optional) | `tor` + `obfs4proxy` for managed Tor/obfs4 routing; auto bridges via Tor Project Moat |
 | Terminal UI | ncursesw with UTF-8 rendering |
 | Platform | Linux |
 | License | GNU GPL v3.0 |
@@ -102,6 +111,7 @@ extractor.
 - `libicu` (uc) development files for charset conversion
 - `uchardet` development files for encoding detection
 - Optional: Samba `libsmbclient` development files for `smb://` support
+- Optional runtime tools: `tor` and `obfs4proxy` for built-in Tor/obfs4 support (not required to build)
 
 On Arch Linux:
 
@@ -109,6 +119,8 @@ On Arch Linux:
 sudo pacman -S --needed base-devel cmake pkgconf curl openssl lexbor ncurses icu-uc uchardet
 # Optional SMB support:
 sudo pacman -S --needed smbclient
+# Optional Tor/obfs4 support at runtime:
+sudo pacman -S --needed tor obfs4proxy
 ```
 
 On Debian/Ubuntu:
@@ -117,6 +129,8 @@ On Debian/Ubuntu:
 sudo apt install build-essential cmake pkg-config libcurl4-openssl-dev libssl-dev liblexbor-dev libncurses-dev libicu-dev uchardet
 # Optional SMB support:
 sudo apt install libsmbclient-dev
+# Optional Tor/obfs4 support at runtime:
+sudo apt install tor obfs4proxy
 ```
 
 ## Build
@@ -136,7 +150,7 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-The regression test suite spins up local loopback servers to verify HTTP status handling, SSRF blocking, timeouts, response-size limits, redirect limits, custom User-Agent propagation, POST headers/bodies, download cleanup, config parsing/saving, layout tabbing/wrapping, plus parser/form/URL/persistence coverage. Protocol fixtures cover TLS-verified Gemini (redirects, input prompts, certificate rejection, binary and slow-download handling), Spartan, Finger, Gopher, FTP, local `file://` files/directories, native download cleanup, and `smb://` preflight/optional-build behavior.
+The regression test suite spins up local loopback servers to verify HTTP status handling, SSRF blocking, timeouts, response-size limits, redirect limits, custom User-Agent propagation, POST headers/bodies, download cleanup, config parsing/saving, layout tabbing/wrapping, plus parser/form/URL/persistence coverage. Protocol fixtures cover TLS-verified Gemini (redirects, input prompts, certificate rejection, binary and slow-download handling), Spartan, Finger, Gopher, FTP, local `file://` files/directories, native download cleanup, and `smb://` preflight/optional-build behavior. Tor fixtures use a local fake SOCKS5 server to verify `.onion` and `tor://` page/download routing, disabled-Tor errors, bridge-line normalization, `torrc` generation, listener reuse, and missing-binary install hints without needing Tor network access; live Tor bootstrap/obfs4 connectivity still requires network access to the Tor network.
 
 For a local test build without installing:
 
@@ -177,7 +191,9 @@ available.
 
 | Scheme | Transport | Notes |
 | --- | --- | --- |
-| `http`, `https` | libcurl | Redirects limited to HTTP(S); cookies and forms supported |
+| `http`, `https` | libcurl | Redirects limited to HTTP(S); cookies and forms supported; routed through Tor SOCKS5h when Tor is enabled |
+| `.onion` | Tor SOCKS5h | Use in `http://`/`https://` URLs; requires Tor enabled |
+| `tor` | Tor SOCKS5h | `tor://host/path` alias for `http://host/path` through Tor; requires Tor enabled |
 | `ftp`, `ftps` | libcurl | Files and directory listings; redirects limited to HTTP(S) |
 | `sftp`, `scp` | libcurl/libssh2 | Remote files; use `user@host` in the URL and SSH keys/agent |
 | `gopher`, `gophers` | libcurl | Menus, text, and binary placeholders |
@@ -187,8 +203,9 @@ available.
 | `smb` | Optional libsmbclient | `smb://[domain;]user:password@host/share/path`; requires a build with SMB support |
 
 Settings for private-network access, timeouts, redirect limits, User-Agent,
-response-size limits, protocol enablement, and directory/hidden-file display
-apply across the applicable protocols. `file://` never opens a network socket.
+response-size limits, protocol enablement, Tor/obfs4, and directory/hidden-file
+display apply across the applicable protocols. `file://` never opens a network
+socket.
 
 ## Keybindings
 
@@ -208,13 +225,16 @@ apply across the applicable protocols. `file://` never opens a network socket.
 
 ## Settings
 
-Open the scrollable settings screen with `o`. Use `Tab`/arrows to move between fields, `Left`/`Right` or `Space` to change choices/toggles, `Enter` to save, and `Esc` to cancel.
+Open the tabbed settings screen with `o`. Switch tabs with `PgUp`/`PgDn` (or `Ctrl-B`/`Ctrl-F`), move between fields with `Tab`/arrows, change choices/toggles with `Left`/`Right` or `Space`, press `Enter` to save (or `Ctrl-S` inside the manual bridge field), and press `Esc` to cancel. The tabs are General, Network, Tor, Protocols, History, and Display.
 
-General and network options:
+**General**
 
 - **Homepage** — pre-filled URL on the start screen
 - **Download dir** — default directory for downloads
 - **User agent** — custom `User-Agent` header sent for page loads and downloads
+
+**Network**
+
 - **HTTP version** — `auto`, `0.9`, `1.0`, `1.1`, `2`, or `3`
 - **Connect timeout (s)** — TCP connect timeout, 1–3600 seconds (default 10)
 - **Transfer timeout (s)** — page transfer total timeout and download low-speed timeout, 1–86400 seconds (default 30)
@@ -222,7 +242,19 @@ General and network options:
 - **Max response (MiB)** — maximum page response body, 1–4096 MiB (default 32)
 - **Allow private network** — opt-in bypass of the SSRF address guard for loopback/LAN browsing (default off)
 
-Protocol and listing options:
+**Tor**
+
+Tor sub-settings are hidden while `Enable Tor` is off. In the Tor tab, toggling `Enable Tor` reveals the remaining fields immediately.
+
+- **Enable Tor** — route HTTP(S) traffic and allow `.onion`/`tor://` URLs through the Tor SOCKS proxy (`tor_enabled`, default off)
+- **Tor proxy host** — SOCKS proxy host (`tor_proxy_host`, default `127.0.0.1`; wildcard `0.0.0.0`/`::` is rejected)
+- **Tor proxy port** — SOCKS proxy port, 1–65535 (`tor_proxy_port`, default `9050`)
+- **Bridge mode** — `auto (fetch obfs4)` fetches bridges from Tor Project Moat (`https://bridges.torproject.org/moat/circumvention/request`) and caches them in `$XDG_CONFIG_HOME/bare/tor/auto-bridges`; `manual (custom obfs4)` uses the lines entered below (`tor_bridge_mode`, default `auto`)
+- **Manual bridges** — visible only in `manual` mode; multi-line field for one or more `obfs4 <host:port> <40-hex fingerprint> cert=...` lines (the `Bridge ` prefix is optional; blank/`#` lines are ignored). Values are normalized and validated on save (`tor_manual_bridges`). Press `Enter` for a new line, `Ctrl-S` to save, and `Ctrl-U` to clear.
+
+When `Enable Tor` is on and the configured proxy host is local, `bare` starts `tor -f $XDG_CONFIG_HOME/bare/tor/torrc` on demand (using `obfs4proxy` in `auto`/`manual` bridge modes), reuses an already listening SOCKS port, restarts when Tor settings change, and stops the managed process when Tor is disabled or the browser exits. The generated `torrc`, Tor data directory, log, and auto-bridge cache live under `$XDG_CONFIG_HOME/bare/tor/`. Missing `tor` or `obfs4proxy` binaries produce an install hint based on `/etc/os-release`. If auto bridge discovery fails (for example while offline), configure manual bridges or place cached bridge lines in `$XDG_CONFIG_HOME/bare/tor/auto-bridges`. Readiness is determined by the SOCKS listener opening; Tor may still be bootstrapping at that point, so the first page load can fail until a circuit is established.
+
+**Protocols**
 
 - **Enable FTP(S)** — allow `ftp://` and `ftps://` page loads/downloads (`enable_ftp`, default on)
 - **Enable SFTP/SCP** — allow `sftp://` and `scp://` page loads/downloads (`enable_sftp`, default on)
@@ -235,22 +267,26 @@ Protocol and listing options:
 - **Directory listings** — show FTP/file/SMB directory listings (`directory_listing`, default on); when off, `file://`/SMB directories report `path is a directory` and FTP listings render as plain text
 - **Show hidden files** — include dot-prefixed entries in `file://` and SMB directory listings (`show_hidden_files`, default on)
 
-History and visual options:
+**History**
 
 - **Save history** — enable/disable history recording (`save_history=1`/`0`); turn off for incognito-like browsing without adding new entries
 - **History limit** — maximum number of saved history entries (default 500)
+
+**Display**
+
 - **Theme** — `default`, `mono` (no colors), `green`, `amber`, or `ocean`
 - **Underline links** — toggle link underlines
 - **Status hints** — toggle the keybinding hint text in the status bar
 - **Tab width** — tab display width, 1–16 spaces (default 4)
 - **Page width** — maximum content width in columns, 0–1000, or `0` for full terminal width; narrower pages are centered
 
-Settings are loaded for both interactive and plain pipeline modes, and changes apply to subsequent page loads, downloads, and rendering. When saving settings changes history options and the history file cannot be written, the config is still saved and the page shows a notice that history was not saved.
+Note: `tor_manual_bridges` is stored in the config file with newlines escaped as `\n`; the settings editor presents it as a multi-line field.
 
-Settings are stored at:
+Settings and Tor state are stored at:
 
 - `$XDG_CONFIG_HOME/bare/config`
 - or `~/.config/bare/config`
+- Tor runtime files: `$XDG_CONFIG_HOME/bare/tor/` (`torrc`, `data/`, `tor.log`, `auto-bridges`)
 
 Bookmarks and history are stored at:
 
@@ -267,7 +303,8 @@ src/
 ├── parser_helpers.cpp    DOM and attribute helpers
 ├── normalizer.cpp        whitespace and line normalization
 ├── entities.cpp          HTML entity helper utilities
-├── http.cpp              libcurl transport, protocol allowlist, native dispatch
+├── http.cpp              libcurl transport, Tor SOCKS5h routing, protocol allowlist, native dispatch
+├── tor.cpp               Tor process manager, torrc/Moat bridge handling, install hints
 ├── native.cpp            native Gemini/Spartan/Finger/file/SMB clients and SSRF checks
 ├── content.cpp           response MIME handling and protocol-to-HTML formatting
 ├── forms.cpp             form encoding and submission bodies

@@ -232,6 +232,54 @@ std::string url_scheme(const std::string &url) {
 	return scheme;
 }
 
+bool is_onion_url(const std::string &url) {
+	size_t scheme_end = url.find("://");
+	if (scheme_end == std::string::npos) {
+		return false;
+	}
+	size_t start = scheme_end + 3;
+	size_t end = url.find_first_of("/?#", start);
+	std::string authority = url.substr(start, end == std::string::npos
+	                                           ? std::string::npos
+	                                           : end - start);
+	size_t at = authority.rfind('@');
+	if (at != std::string::npos) {
+		authority = authority.substr(at + 1);
+	}
+	if (authority.empty() || authority.front() == '[') {
+		return false;
+	}
+	size_t colon = authority.rfind(':');
+	std::string host = colon == std::string::npos
+		? authority
+		: authority.substr(0, colon);
+	for (char &c : host) {
+		if (c >= 'A' && c <= 'Z') {
+			c = static_cast<char>(c - 'A' + 'a');
+		}
+	}
+	if (!host.empty() && host.back() == '.') {
+		host.pop_back();
+	}
+	static const std::string suffix = ".onion";
+	if (host.size() <= suffix.size()) {
+		return false;
+	}
+	if (host.compare(host.size() - suffix.size(), suffix.size(), suffix) != 0) {
+		return false;
+	}
+	char before = host[host.size() - suffix.size() - 1];
+	return before != '.';
+}
+
+std::string tor_url_to_http(const std::string &url) {
+	size_t sep = url.find("://");
+	if (sep == std::string::npos || url_scheme(url) != "tor") {
+		return url;
+	}
+	return "http://" + url.substr(sep + 3);
+}
+
 std::string url_encode_component(const std::string &value, bool preserve_slash) {
 	static const char hex[] = "0123456789ABCDEF";
 	std::string result;

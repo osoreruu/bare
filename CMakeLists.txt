@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(bare VERSION 0.2.6 LANGUAGES CXX)
+project(bare VERSION 0.2.7 LANGUAGES CXX)
 add_executable(bare 
 	src/main.cpp
 	src/parser.cpp
@@ -12,6 +12,7 @@ add_executable(bare
 	src/config.cpp
 	src/history.cpp
 	src/http.cpp
+	src/tor.cpp
 	src/native.cpp
 	src/content.cpp
 	src/charset.cpp
@@ -67,6 +68,7 @@ if(BARE_BUILD_TESTS)
 		src/file_io.cpp
 		src/history.cpp
 		src/http.cpp
+		src/tor.cpp
 		src/native.cpp
 		src/content.cpp
 		src/charset.cpp

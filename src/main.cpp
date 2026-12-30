@@ -7,6 +7,7 @@
 #include "normalizer.h"
 #include "parser.h"
 #include "tui.h"
+#include "tor.h"
 #include "tui_input.h"
 #include "url.h"
 #include <curl/curl.h>
@@ -49,6 +50,7 @@ static void apply_client_config(HttpClient &client, const Config &config) {
 	client.setUserAgent(config.user_agent);
 	client.setMaxRedirects(config.max_redirects);
 	client.setAllowPrivateAddresses(config.allow_private_addresses);
+	client.setTorProxy(config.tor_enabled, config.tor_proxy_host, config.tor_proxy_port);
 	client.setProtocolSettings(config.protocols);
 	client.setTimeouts(config.connect_timeout, config.transfer_timeout);
 	client.setMaxResponseBytes(
@@ -80,6 +82,7 @@ static int run(int argc, char **argv) {
 	std::string input = argc > 1 ? argv[1] : "";
 	Config config;
 	HttpClient client;
+	TorManager tor_manager;
 	apply_client_config(client, config);
 
 	// Обычный вывод для пайпов и неинтерактивного запуска.
@@ -91,6 +94,16 @@ static int run(int argc, char **argv) {
 			return 1;
 		}
 		std::string initial_url = normalize_input_url(input);
+		if (config.tor_enabled) {
+			std::string scheme = url_scheme(initial_url);
+			if (scheme == "http" || scheme == "https" || scheme == "tor") {
+				TorStatus tor_status = tor_manager.ensureRunning(config);
+				if (!tor_status.ok) {
+					fprintf(stderr, "Error: Tor: %s\n", tor_status.error.c_str());
+					return 1;
+				}
+			}
+		}
 		FetchResult page = client.get(initial_url);
 		if (page.input_required) {
 			std::string prompt = display_prompt(page.input_prompt);
@@ -136,6 +149,18 @@ static int run(int argc, char **argv) {
 		std::string clean_url;
 		std::string new_fragment;
 		split_fragment(target, clean_url, new_fragment);
+		if (config.tor_enabled) {
+			std::string scheme = url_scheme(clean_url);
+			if (scheme == "http" || scheme == "https" || scheme == "tor") {
+				TorStatus tor_status = tor_manager.ensureRunning(config);
+				if (!tor_status.ok) {
+					current_url = target;
+					fragment.clear();
+					doc = error_document("Tor: " + tor_status.error);
+					return;
+				}
+			}
+		}
 
 		FetchResult page;
 		std::string request_url = clean_url;
@@ -201,6 +226,9 @@ static int run(int argc, char **argv) {
 		std::string display_url = current_url;
 		TuiAction action = tui.show(doc, display_url, fragment, bookmarks, history, config);
 		fragment.clear();
+		if (!config.tor_enabled) {
+			tor_manager.stop();
+		}
 
 		if (action.type == TuiActionType::Quit) {
 			break;
@@ -220,12 +248,25 @@ static int run(int argc, char **argv) {
 			std::string target = action.is_address
 				? action.target
 				: resolve_url(current_url, action.target);
+			if (config.tor_enabled) {
+				std::string scheme = url_scheme(target);
+				if (scheme == "http" || scheme == "https" || scheme == "tor") {
+					TorStatus tor_status = tor_manager.ensureRunning(config);
+					if (!tor_status.ok) {
+						tui.notify("Download failed: Tor: " + tor_status.error);
+						continue;
+					}
+				}
+			}
 			DownloadOptions options;
 			options.connect_timeout_seconds = config.connect_timeout;
 			options.low_speed_time_seconds = config.transfer_timeout;
 			options.max_redirects = config.max_redirects;
 			options.user_agent = config.user_agent;
 			options.allow_private_addresses = config.allow_private_addresses;
+			options.tor_enabled = config.tor_enabled;
+			options.tor_proxy_host = config.tor_proxy_host;
+			options.tor_proxy_port = config.tor_proxy_port;
 			options.protocols = config.protocols;
 			DownloadResult download = download_url(target, action.filename,
 			                                       config.http_version, options);

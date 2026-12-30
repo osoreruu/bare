@@ -11,6 +11,7 @@
 #include "parser.h"
 #include "parser_helpers.h"
 #include "tui_text.h"
+#include "tor.h"
 #include "tui_layout.h"
 #include "url.h"
 #include <algorithm>
@@ -216,6 +217,15 @@ void testUrl() {
 	       "gemini://host:1965/dir/next");
 	assert(resolve_url("smb://user@host/share/file", "../other") ==
 	       "smb://user@host/other");
+	assert(is_onion_url("http://abcdef.onion/"));
+	assert(is_onion_url("https://ABCDEF.ONION./path"));
+	assert(is_onion_url("http://user@abcdef.onion:8080/x"));
+	assert(!is_onion_url("http://abcdef.onion.example.com/"));
+	assert(!is_onion_url("http://example.com/abcdef.onion"));
+	assert(!is_onion_url("http://onion/"));
+	assert(!is_onion_url("http://.onion/"));
+	assert(tor_url_to_http("tor://abcdef.onion/path") == "http://abcdef.onion/path");
+	assert(tor_url_to_http("http://example.com/") == "http://example.com/");
 }
 
 void testTuiText() {
@@ -663,6 +673,157 @@ std::string readSocketUntil(int fd, char delimiter, size_t limit = 65536) {
 	}
 	return result;
 }
+
+class MiniSocks5Server {
+public:
+	MiniSocks5Server() {
+		listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+		assert(listen_fd_ >= 0);
+		int reuse = 1;
+		::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+		struct sockaddr_in address{};
+		address.sin_family = AF_INET;
+		address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		address.sin_port = 0;
+		assert(::bind(listen_fd_, reinterpret_cast<struct sockaddr *>(&address),
+		              sizeof(address)) == 0);
+		assert(::listen(listen_fd_, 8) == 0);
+		socklen_t length = sizeof(address);
+		assert(::getsockname(listen_fd_, reinterpret_cast<struct sockaddr *>(&address),
+		                     &length) == 0);
+		port_ = ntohs(address.sin_port);
+		thread_ = std::thread([this]() { run(); });
+	}
+
+	~MiniSocks5Server() {
+		stop_.store(true);
+		if (thread_.joinable()) {
+			thread_.join();
+		}
+		if (listen_fd_ >= 0) {
+			::close(listen_fd_);
+		}
+	}
+
+	int port() const {
+		return port_;
+	}
+
+	int acceptedCount() const {
+		return accepted_.load();
+	}
+
+	std::pair<std::string, int> lastTarget() {
+		std::lock_guard<std::mutex> lock(mutex_);
+		return {last_host_, last_port_};
+	}
+
+private:
+	bool recvExact(int fd, unsigned char *buffer, size_t length) {
+		size_t offset = 0;
+		while (offset < length) {
+			ssize_t count = ::recv(fd, buffer + offset, length - offset, 0);
+			if (count < 0 && errno == EINTR) {
+				continue;
+			}
+			if (count <= 0) {
+				return false;
+			}
+			offset += static_cast<size_t>(count);
+		}
+		return true;
+	}
+
+	void handle(int fd) {
+		struct timeval timeout{2, 0};
+		::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+		::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+		unsigned char greeting[2];
+		if (!recvExact(fd, greeting, 2) || greeting[0] != 5) {
+			return;
+		}
+		std::vector<unsigned char> methods(greeting[1]);
+		if (!methods.empty() && !recvExact(fd, methods.data(), methods.size())) {
+			return;
+		}
+		const unsigned char greeting_reply[2] = {5, 0};
+		if (!sendAllFd(fd, std::string(reinterpret_cast<const char *>(greeting_reply), 2))) {
+			return;
+		}
+		unsigned char request[4];
+		if (!recvExact(fd, request, 4) || request[0] != 5 || request[1] != 1) {
+			return;
+		}
+		std::string host;
+		if (request[3] == 1) {
+			unsigned char ip[4];
+			if (!recvExact(fd, ip, 4)) {
+				return;
+			}
+			host = std::to_string(ip[0]) + "." + std::to_string(ip[1]) + "." +
+			       std::to_string(ip[2]) + "." + std::to_string(ip[3]);
+		} else if (request[3] == 3) {
+			unsigned char length = 0;
+			if (!recvExact(fd, &length, 1) || length == 0) {
+				return;
+			}
+			host.resize(length);
+			if (!recvExact(fd, reinterpret_cast<unsigned char *>(host.data()), length)) {
+				return;
+			}
+		} else {
+			return;
+		}
+		unsigned char port_bytes[2];
+		if (!recvExact(fd, port_bytes, 2)) {
+			return;
+		}
+		int destination_port = static_cast<int>(port_bytes[0]) * 256 + port_bytes[1];
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			last_host_ = host;
+			last_port_ = destination_port;
+		}
+		const unsigned char connect_reply[10] = {5, 0, 0, 1, 0, 0, 0, 0, 0, 0};
+		if (!sendAllFd(fd, std::string(reinterpret_cast<const char *>(connect_reply), 10))) {
+			return;
+		}
+		char buffer[4096];
+		ssize_t received = ::recv(fd, buffer, sizeof(buffer), 0);
+		if (received <= 0) {
+			return;
+		}
+		const std::string response =
+			"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello";
+		sendAllFd(fd, response);
+	}
+
+	void run() {
+		while (!stop_.load()) {
+			struct pollfd pfd{listen_fd_, POLLIN, 0};
+			int ready = ::poll(&pfd, 1, 50);
+			if (ready <= 0) {
+				continue;
+			}
+			int client = ::accept(listen_fd_, nullptr, nullptr);
+			if (client < 0) {
+				continue;
+			}
+			++accepted_;
+			handle(client);
+			::close(client);
+		}
+	}
+
+	int listen_fd_ = -1;
+	int port_ = 0;
+	std::atomic<bool> stop_{false};
+	std::atomic<int> accepted_{0};
+	std::thread thread_;
+	std::mutex mutex_;
+	std::string last_host_;
+	int last_port_ = 0;
+};
 
 std::string decodePercentText(const std::string &text) {
 	std::string result;
@@ -1940,6 +2101,263 @@ void testFtpProtocol() {
 	std::filesystem::remove_all(dir, ec);
 }
 
+void testTorRouting() {
+	assert(tor_install_hint_from_os_release("ID=arch\n").find("pacman") != std::string::npos);
+	assert(tor_install_hint_from_os_release("ID=ubuntu\nID_LIKE=debian\n").find("apt") !=
+	       std::string::npos);
+	assert(tor_install_hint_from_os_release("ID=fedora\n").find("dnf") != std::string::npos);
+	assert(tor_install_hint_from_os_release("ID=unknown\n").find("package manager") !=
+	       std::string::npos);
+
+	std::string error;
+	std::string bridges = normalize_bridge_lines(
+	    "Bridge obfs4 192.0.2.1:443 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA cert=CCCC iat-mode=0\n"
+	    "# comment\n"
+	    "obfs4 192.0.2.2:443 BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB cert=DDDD\n",
+	    error);
+	assert(error.empty());
+	assert(bridges ==
+	       "Bridge obfs4 192.0.2.1:443 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA cert=CCCC iat-mode=0\n"
+	       "Bridge obfs4 192.0.2.2:443 BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB cert=DDDD");
+	assert(normalize_bridge_lines("", error).empty() && !error.empty());
+	error.clear();
+	assert(normalize_bridge_lines("Bridge meek 192.0.2.1:443 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA cert=CCCC", error).empty() &&
+	       !error.empty());
+	error.clear();
+	assert(normalize_bridge_lines("Bridge obfs4 192.0.2.1:443 AAAA", error).empty() &&
+	       !error.empty());
+	error.clear();
+	assert(normalize_bridge_lines(
+	           "Bridge obfs4 192.0.2.1:443 " + std::string(39, 'A') + " cert=CCCC",
+	           error).empty() &&
+	       !error.empty());
+	error.clear();
+	assert(normalize_bridge_lines(
+	           "Bridge obfs4 192.0.2.1:99999 " + std::string(40, 'A') + " cert=CCCC",
+	           error).empty() &&
+	       !error.empty());
+	error.clear();
+	assert(normalize_bridge_lines(
+	           "Bridge obfs4 192.0.2.1:443 " + std::string(40, 'Z') + " cert=CCCC",
+	           error).empty() &&
+	       !error.empty());
+
+	Config tor_config;
+	tor_config.tor_proxy_host = "127.0.0.1";
+	tor_config.tor_proxy_port = 9050;
+	error.clear();
+	std::string torrc = generate_torrc(tor_config, bridges, "/usr/bin/obfs4proxy",
+	                                  "/tmp/bare-data", "/tmp/bare.log", error);
+	assert(error.empty());
+	assert(torrc.find("DataDirectory /tmp/bare-data\n") != std::string::npos);
+	assert(torrc.find("SocksPort 127.0.0.1:9050\n") != std::string::npos);
+	assert(torrc.find("Log notice file /tmp/bare.log\n") != std::string::npos);
+	assert(torrc.find("ClientTransportPlugin obfs4 exec /usr/bin/obfs4proxy\n") !=
+	       std::string::npos);
+	assert(torrc.find("UseBridges 1\n") != std::string::npos);
+	assert(torrc.find("Bridge obfs4 192.0.2.1:443 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA cert=CCCC iat-mode=0\n") !=
+	       std::string::npos);
+	assert(torrc.find("Bridge obfs4 192.0.2.2:443 BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB cert=DDDD\n") !=
+	       std::string::npos);
+	assert(torrc.find("ClientOnly 1\n") != std::string::npos);
+
+	error.clear();
+	std::string plain_torrc = generate_torrc(tor_config, "", "/usr/bin/obfs4proxy",
+	                                        "/tmp/bare-data", "/tmp/bare.log", error);
+	assert(error.empty());
+	assert(plain_torrc.find("UseBridges 0\n") != std::string::npos);
+	assert(plain_torrc.find("ClientTransportPlugin") == std::string::npos);
+
+	error.clear();
+	tor_config.tor_proxy_host = "bad host";
+	assert(generate_torrc(tor_config, bridges, "/usr/bin/obfs4proxy", "/tmp/bare-data",
+	                      "/tmp/bare.log", error).empty());
+	assert(!error.empty());
+	error.clear();
+	tor_config.tor_proxy_host = "0.0.0.0";
+	assert(generate_torrc(tor_config, bridges, "/usr/bin/obfs4proxy", "/tmp/bare-data",
+	                      "/tmp/bare.log", error).empty());
+	assert(!error.empty());
+	error.clear();
+	tor_config.tor_proxy_host = "203.0.113.10";
+	assert(generate_torrc(tor_config, bridges, "/usr/bin/obfs4proxy", "/tmp/bare-data",
+	                      "/tmp/bare.log", error).empty());
+	assert(error.find("local") != std::string::npos);
+	error.clear();
+	tor_config.tor_proxy_host = "::1";
+	tor_config.tor_proxy_port = 9150;
+	torrc = generate_torrc(tor_config, bridges, "/usr/bin/obfs4proxy", "/tmp/bare-data",
+	                        "/tmp/bare.log", error);
+	assert(error.empty());
+	assert(torrc.find("SocksPort [::1]:9150\n") != std::string::npos);
+
+	{
+		std::string base = tempPath("tor_routing");
+		std::error_code ec;
+		std::filesystem::remove_all(base, ec);
+		std::filesystem::create_directories(base);
+		const char *old_xdg_config = std::getenv("XDG_CONFIG_HOME");
+		bool had_xdg_config = old_xdg_config != nullptr;
+		std::string saved_xdg_config =
+			had_xdg_config ? std::string(old_xdg_config) : std::string();
+		std::string xdg_config = base + "/config";
+		::setenv("XDG_CONFIG_HOME", xdg_config.c_str(), 1);
+		const char *old_path = std::getenv("PATH");
+		bool had_path = old_path != nullptr;
+		std::string saved_path = had_path ? std::string(old_path) : std::string();
+
+		int closed_port = 0;
+		{
+			MiniSocks5Server socks;
+			closed_port = socks.port();
+			HttpClient client;
+			client.setTimeouts(2, 2);
+			client.setTorProxy(true, "127.0.0.1", socks.port());
+			FetchResult onion = client.get("http://abcdef.onion/hello");
+			assert(onion.ok);
+			assert(onion.html == "hello");
+			auto onion_target = socks.lastTarget();
+			assert(onion_target.first == "abcdef.onion");
+			assert(onion_target.second == 80);
+			FetchResult regular = client.get("http://example.com/path");
+			assert(regular.ok);
+			assert(regular.html == "hello");
+			auto regular_target = socks.lastTarget();
+			assert(regular_target.first == "example.com");
+			assert(regular_target.second == 80);
+			FetchResult tor_alias = client.get("tor://example.com/via-tor");
+			assert(tor_alias.ok);
+			assert(tor_alias.html == "hello");
+			auto alias_target = socks.lastTarget();
+			assert(alias_target.first == "example.com");
+			assert(alias_target.second == 80);
+
+			HttpClient disabled;
+			disabled.setTimeouts(2, 2);
+			int before = socks.acceptedCount();
+			FetchResult blocked = disabled.get("http://abcdef.onion/");
+			assert(!blocked.ok);
+			assert(blocked.error.find("Tor is disabled") != std::string::npos);
+			FetchResult blocked_alias = disabled.get("tor://example.com/");
+			assert(!blocked_alias.ok);
+			assert(blocked_alias.error.find("Tor is disabled") != std::string::npos);
+			assert(socks.acceptedCount() == before);
+
+			FetchResult non_http_onion = disabled.get("file://abcdef.onion/tmp/x");
+			assert(!non_http_onion.ok);
+			assert(non_http_onion.error.find("only HTTP(S)") != std::string::npos);
+
+			Config reuse_config;
+			reuse_config.tor_enabled = true;
+			reuse_config.tor_proxy_host = "127.0.0.1";
+			reuse_config.tor_proxy_port = socks.port();
+			reuse_config.tor_bridge_mode = "manual";
+			reuse_config.tor_manual_bridges =
+			    "Bridge obfs4 192.0.2.1:443 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA cert=CCCC iat-mode=0";
+			TorManager manager;
+			TorStatus status = manager.ensureRunning(reuse_config);
+			assert(status.ok);
+			assert(status.reused);
+			assert(!status.started);
+			assert(!manager.running());
+		}
+		{
+			std::string dir = base + "/downloads";
+			std::filesystem::create_directories(dir);
+			MiniSocks5Server socks;
+			DownloadOptions options;
+			options.connect_timeout_seconds = 2;
+			options.low_speed_time_seconds = 2;
+			options.tor_enabled = true;
+			options.tor_proxy_host = "127.0.0.1";
+			options.tor_proxy_port = socks.port();
+			DownloadResult saved = download_url("http://abcdef.onion/file.txt",
+			                                    dir + "/out.txt", "auto", options);
+			assert(saved.ok);
+			assert(readAll(saved.path) == "hello");
+			auto target = socks.lastTarget();
+			assert(target.first == "abcdef.onion");
+			assert(target.second == 80);
+			DownloadResult alias_saved = download_url(
+			    "tor://example.com/file.txt", dir + "/alias.txt", "auto", options);
+			assert(alias_saved.ok);
+			assert(readAll(alias_saved.path) == "hello");
+			auto alias_target = socks.lastTarget();
+			assert(alias_target.first == "example.com");
+			assert(alias_target.second == 80);
+
+			DownloadOptions disabled_options;
+			DownloadResult blocked = download_url(
+			    "http://abcdef.onion/file.txt", dir + "/blocked.txt", "auto",
+			    disabled_options);
+			assert(!blocked.ok);
+			assert(blocked.error.find("Tor is disabled") != std::string::npos);
+			assert(!std::filesystem::exists(dir + "/blocked.txt"));
+			DownloadResult blocked_alias = download_url(
+			    "tor://example.com/file.txt", dir + "/blocked-alias.txt", "auto",
+			    disabled_options);
+			assert(!blocked_alias.ok);
+			assert(blocked_alias.error.find("Tor is disabled") != std::string::npos);
+			assert(!std::filesystem::exists(dir + "/blocked-alias.txt"));
+		}
+		{
+			::setenv("PATH", "/nonexistent", 1);
+			Config missing_config;
+			missing_config.tor_enabled = true;
+			missing_config.tor_proxy_host = "127.0.0.1";
+			missing_config.tor_proxy_port = closed_port;
+			missing_config.tor_bridge_mode = "manual";
+			missing_config.tor_manual_bridges =
+			    "Bridge obfs4 192.0.2.1:443 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA cert=CCCC iat-mode=0";
+			TorManager manager;
+			TorStatus status = manager.ensureRunning(missing_config);
+			assert(!status.ok);
+			assert(status.error.find("tor executable not found") != std::string::npos);
+			assert(status.error.find("Install with:") != std::string::npos);
+
+			std::string auto_cache =
+			    xdg_config + "/bare/tor/auto-bridges";
+			std::string cache_error;
+			assert(write_file_atomic(
+			    auto_cache,
+			    "Bridge obfs4 192.0.2.1:443 "
+			    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA cert=CCCC iat-mode=0\n",
+			    &cache_error));
+			Config auto_config;
+			auto_config.tor_enabled = true;
+			auto_config.tor_proxy_host = "127.0.0.1";
+			auto_config.tor_proxy_port = closed_port;
+			auto_config.tor_bridge_mode = "auto";
+			TorManager auto_manager;
+			TorStatus auto_status = auto_manager.ensureRunning(auto_config);
+			assert(!auto_status.ok);
+			assert(auto_status.error.find("tor executable not found") != std::string::npos);
+
+			Config remote_config;
+			remote_config.tor_enabled = true;
+			remote_config.tor_proxy_host = "203.0.113.10";
+			remote_config.tor_proxy_port = 9050;
+			remote_config.tor_bridge_mode = "manual";
+			remote_config.tor_manual_bridges = missing_config.tor_manual_bridges;
+			TorManager remote_manager;
+			TorStatus remote_status = remote_manager.ensureRunning(remote_config);
+			assert(!remote_status.ok);
+			assert(remote_status.error.find("not reachable") != std::string::npos);
+			if (had_path) {
+				::setenv("PATH", saved_path.c_str(), 1);
+			} else {
+				::unsetenv("PATH");
+			}
+		}
+		if (had_xdg_config) {
+			::setenv("XDG_CONFIG_HOME", saved_xdg_config.c_str(), 1);
+		} else {
+			::unsetenv("XDG_CONFIG_HOME");
+		}
+		std::filesystem::remove_all(base, ec);
+	}
+}
+
 void testPersistence() {
 	std::string base = tempPath("persist_test");
 	std::string state = base + "/state";
@@ -2016,6 +2434,11 @@ void testPersistence() {
 		       c.protocols.gemini && c.protocols.spartan && c.protocols.finger &&
 		       c.protocols.file && c.protocols.smb &&
 		       c.protocols.directory_listing && c.protocols.show_hidden_files);
+		assert(!c.tor_enabled);
+		assert(c.tor_proxy_host == "127.0.0.1");
+		assert(c.tor_proxy_port == 9050);
+		assert(c.tor_bridge_mode == "auto");
+		assert(c.tor_manual_bridges.empty());
 		c.history_limit = 7;
 		c.save_history = false;
 		assert(c.save());
@@ -2023,6 +2446,10 @@ void testPersistence() {
 		assert(saved.find("history_limit=7\n") != std::string::npos);
 		assert(saved.find("save_history=0\n") != std::string::npos);
 		assert(saved.find("http_version=1.1\n") != std::string::npos);
+		assert(saved.find("tor_enabled=0\n") != std::string::npos);
+		assert(saved.find("tor_proxy_host=127.0.0.1\n") != std::string::npos);
+		assert(saved.find("tor_proxy_port=9050\n") != std::string::npos);
+		assert(saved.find("tor_bridge_mode=auto\n") != std::string::npos);
 		Config reloaded;
 		assert(reloaded.history_limit == 7);
 		assert(!reloaded.save_history);
@@ -2047,6 +2474,10 @@ void testPersistence() {
 			    << "max_response_mb=nope\n"
 			    << "max_redirects=101\n"
 			    << "allow_private_addresses=maybe\n"
+			    << "tor_enabled=maybe\n"
+			    << "tor_proxy_host=bad host\n"
+			    << "tor_proxy_port=70000\n"
+			    << "tor_bridge_mode=meek\n"
 			    << "theme=neon\n"
 			    << "enable_ftp=maybe\n"
 			    << "enable_sftp=maybe\n"
@@ -2070,6 +2501,11 @@ void testPersistence() {
 		assert(invalid_config.max_response_mb == 32);
 		assert(invalid_config.max_redirects == 5);
 		assert(!invalid_config.allow_private_addresses);
+		assert(!invalid_config.tor_enabled);
+		assert(invalid_config.tor_proxy_host == "127.0.0.1");
+		assert(invalid_config.tor_proxy_port == 9050);
+		assert(invalid_config.tor_bridge_mode == "auto");
+		assert(invalid_config.tor_manual_bridges.empty());
 		assert(invalid_config.protocols.ftp && invalid_config.protocols.sftp &&
 		       invalid_config.protocols.gopher && invalid_config.protocols.gemini &&
 		       invalid_config.protocols.spartan && invalid_config.protocols.finger &&
@@ -2081,6 +2517,13 @@ void testPersistence() {
 		assert(invalid_config.status_hints);
 		assert(invalid_config.tab_width == 4);
 		assert(invalid_config.page_width == 0);
+
+		{
+			std::ofstream out(cfg_path);
+			out << "tor_proxy_host=0.0.0.0\n";
+		}
+		Config wildcard_host_config;
+		assert(wildcard_host_config.tor_proxy_host == "127.0.0.1");
 
 		assert(valid_theme("default"));
 		assert(valid_theme("mono"));
@@ -2097,6 +2540,11 @@ void testPersistence() {
 			    << "max_response_mb=64\n"
 			    << "max_redirects=0\n"
 			    << "allow_private_addresses=yes\n"
+			    << "tor_enabled=yes\n"
+			    << "tor_proxy_host=localhost\n"
+			    << "tor_proxy_port=9150\n"
+			    << "tor_bridge_mode=manual\n"
+			    << "tor_manual_bridges=obfs4 192.0.2.1:443 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA cert=CCCC\\nBridge obfs4 192.0.2.2:443 BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB cert=DDDD\n"
 			    << "enable_ftp=off\n"
 			    << "enable_sftp=false\n"
 			    << "enable_gopher=no\n"
@@ -2120,6 +2568,12 @@ void testPersistence() {
 		assert(loaded_new.max_response_mb == 64);
 		assert(loaded_new.max_redirects == 0);
 		assert(loaded_new.allow_private_addresses);
+		assert(loaded_new.tor_enabled);
+		assert(loaded_new.tor_proxy_host == "localhost");
+		assert(loaded_new.tor_proxy_port == 9150);
+		assert(loaded_new.tor_bridge_mode == "manual");
+		assert(loaded_new.tor_manual_bridges ==
+		       "obfs4 192.0.2.1:443 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA cert=CCCC\nBridge obfs4 192.0.2.2:443 BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB cert=DDDD");
 		assert(!loaded_new.protocols.ftp && !loaded_new.protocols.sftp &&
 		       !loaded_new.protocols.gopher && !loaded_new.protocols.gemini &&
 		       !loaded_new.protocols.spartan && !loaded_new.protocols.finger &&
@@ -2146,6 +2600,13 @@ void testPersistence() {
 		assert(full_saved.find("max_response_mb=64\n") != std::string::npos);
 		assert(full_saved.find("max_redirects=9\n") != std::string::npos);
 		assert(full_saved.find("allow_private_addresses=0\n") != std::string::npos);
+		assert(full_saved.find("tor_enabled=1\n") != std::string::npos);
+		assert(full_saved.find("tor_proxy_host=localhost\n") != std::string::npos);
+		assert(full_saved.find("tor_proxy_port=9150\n") != std::string::npos);
+		assert(full_saved.find("tor_bridge_mode=manual\n") != std::string::npos);
+		assert(full_saved.find(
+		           "tor_manual_bridges=obfs4 192.0.2.1:443 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA cert=CCCC\\n"
+		           "Bridge obfs4 192.0.2.2:443 BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB cert=DDDD\n") != std::string::npos);
 		assert(full_saved.find("enable_ftp=1\n") != std::string::npos);
 		assert(full_saved.find("enable_sftp=0\n") != std::string::npos);
 		assert(full_saved.find("enable_gopher=0\n") != std::string::npos);
@@ -2245,6 +2706,7 @@ int main() {
 	testFileIo();
 	testDownload();
 	testHttpAndSecurity();
+	testTorRouting();
 	testContentRendering();
 	testCharsetDecoding();
 	testFileProtocol();

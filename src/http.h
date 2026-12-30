@@ -7,6 +7,7 @@ struct sockaddr;
 
 struct PrivateNetworkGuard {
 	bool allow_private_addresses = false;
+	bool allow_loopback = false;
 	bool blocked = false;
 };
 
@@ -47,6 +48,7 @@ public:
 	void setMaxRedirects(long max_redirects);
 	void setAllowPrivateAddresses(bool allow);
 	void setProtocolSettings(const ProtocolSettings &protocols);
+	void setTorProxy(bool enabled, const std::string &host, int port);
 	void setTimeouts(long connect_timeout_seconds, long transfer_timeout_seconds);
 	void setMaxResponseBytes(size_t bytes);
 
@@ -60,6 +62,9 @@ private:
 	bool allow_private_addresses_ = false;
 	ProtocolSettings protocols_;
 	size_t max_response_bytes_ = size_t{32} * 1024 * 1024;
+	bool tor_enabled_ = false;
+	std::string tor_proxy_host_ = "127.0.0.1";
+	int tor_proxy_port_ = 9050;
 
 	FetchResult perform(const std::string &url, const std::string *body,
 	                    const std::string &content_type);

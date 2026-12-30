@@ -136,9 +136,27 @@ DownloadResult download_url(const std::string &url, const std::string &destinati
 		result.error = "empty file name";
 		return result;
 	}
-	std::string scheme = url_scheme(url);
+	std::string request_url = url;
+	std::string scheme = url_scheme(request_url);
+	if (scheme == "tor") {
+		if (!options.tor_enabled) {
+			result.error = "Tor is disabled; enable Tor to open tor:// URLs";
+			return result;
+		}
+		request_url = tor_url_to_http(request_url);
+		scheme = "http";
+	}
 	if (!options.protocols.allows(scheme)) {
 		result.error = "protocol disabled: " + scheme;
+		return result;
+	}
+	bool onion = is_onion_url(request_url);
+	if (onion && scheme != "http" && scheme != "https") {
+		result.error = "Tor .onion URLs support only HTTP(S)";
+		return result;
+	}
+	if (onion && !options.tor_enabled) {
+		result.error = "Tor is disabled; enable Tor to open .onion URLs";
 		return result;
 	}
 
@@ -213,7 +231,7 @@ DownloadResult download_url(const std::string &url, const std::string &destinati
 		native_options.max_response_bytes = 0;
 		bool write_failed = false;
 		NativeResult native = native_fetch(
-			url, native_options,
+			request_url, native_options,
 			[&](const char *data, size_t size) {
 				if (size == 0) {
 					return true;
@@ -256,7 +274,26 @@ DownloadResult download_url(const std::string &url, const std::string &destinati
 		return result;
 	}
 
-	curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+	bool via_tor = options.tor_enabled && (scheme == "http" || scheme == "https");
+	if (via_tor) {
+		std::string proxy_host;
+		for (unsigned char c : options.tor_proxy_host) {
+			if (c >= 0x21 && c != 0x7f) {
+				proxy_host.push_back(static_cast<char>(c));
+			}
+		}
+		if (proxy_host.empty()) {
+			proxy_host = "127.0.0.1";
+		}
+		int proxy_port = options.tor_proxy_port > 0 && options.tor_proxy_port <= 65535
+			? options.tor_proxy_port
+			: 9050;
+		std::string proxy = "socks5h://" + proxy_host + ":" +
+			std::to_string(proxy_port);
+		curl_easy_setopt(curl, CURLOPT_PROXY, proxy.c_str());
+		curl_easy_setopt(curl, CURLOPT_NOPROXY, "");
+	}
+	curl_easy_setopt(curl, CURLOPT_URL, request_url.c_str());
 	curl_easy_setopt(curl, CURLOPT_USERAGENT, user_agent.c_str());
 	if (max_redirects > 0) {
 		curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
@@ -276,6 +313,7 @@ DownloadResult download_url(const std::string &url, const std::string &destinati
 	apply_http_protocols(curl, options.protocols);
 	PrivateNetworkGuard guard;
 	guard.allow_private_addresses = options.allow_private_addresses;
+	guard.allow_loopback = via_tor;
 	apply_private_network_guard(curl, &guard);
 
 	CURLcode code = curl_easy_perform(curl);

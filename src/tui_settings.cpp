@@ -1,5 +1,6 @@
 #include "tui.h"
 #include "config.h"
+#include "tor.h"
 #include "tui_text.h"
 #include <ncurses.h>
 #include <algorithm>
@@ -10,6 +11,24 @@
 #include <vector>
 
 namespace {
+
+struct LineRange {
+	size_t start = 0;
+	size_t end = 0;
+};
+
+std::vector<LineRange> splitValueLines(const std::string &value) {
+	std::vector<LineRange> lines;
+	size_t start = 0;
+	for (size_t i = 0; i < value.size(); ++i) {
+		if (value[i] == '\n') {
+			lines.push_back({start, i});
+			start = i + 1;
+		}
+	}
+	lines.push_back({start, value.size()});
+	return lines;
+}
 
 std::string trimValue(const std::string &value) {
 	size_t start = 0;
@@ -35,7 +54,9 @@ std::wstring visibleValue(const std::string &value, int width, size_t cursor,
 		tui_detail::DecodedChar decoded = tui_detail::decodeUtf8(value, pos);
 		size_t next = std::min(value.size(), pos + decoded.length);
 		wchar_t display = decoded.value;
-		if (display < 0x20 || (display >= 0x7F && display <= 0x9F)) {
+		if (display == L'\n' || display == L'\r') {
+			display = L'\u21B5';
+		} else if (display < 0x20 || (display >= 0x7F && display <= 0x9F)) {
 			display = L' ';
 		}
 		chars.push_back({display, pos, tui_detail::charWidth(display)});
@@ -132,12 +153,24 @@ bool Tui::configScreen(Config &config) {
 		Text,
 		Integer,
 		Choice,
-		Toggle
+		Toggle,
+		Multiline
+	};
+
+	enum TabId {
+		TabGeneral = 0,
+		TabNetwork,
+		TabTor,
+		TabProtocols,
+		TabHistory,
+		TabDisplay,
+		TabCount
 	};
 
 	struct Field {
 		const char *label = "";
 		FieldKind kind = FieldKind::Text;
+		int tab = TabGeneral;
 		std::string *text = nullptr;
 		const std::vector<std::string> *choices = nullptr;
 		const std::vector<std::string> *choice_labels = nullptr;
@@ -155,6 +188,11 @@ bool Tui::configScreen(Config &config) {
 		FieldMaxRedirects,
 		FieldMaxResponse,
 		FieldAllowPrivate,
+		FieldTorEnabled,
+		FieldTorProxyHost,
+		FieldTorProxyPort,
+		FieldTorBridgeMode,
+		FieldTorManualBridges,
 		FieldEnableFtp,
 		FieldEnableSftp,
 		FieldEnableGopher,
@@ -175,6 +213,9 @@ bool Tui::configScreen(Config &config) {
 		FieldCount
 	};
 
+	static const char *const tabNames[TabCount] = {
+		"General", "Network", "Tor", "Protocols", "History", "Display"
+	};
 	static const std::vector<std::string> versionKeys = {
 		"auto", "0.9", "1.0", "1.1", "2", "3"
 	};
@@ -192,6 +233,12 @@ bool Tui::configScreen(Config &config) {
 	static const std::vector<std::string> themeLabels = {
 		"default", "monochrome", "green", "amber", "ocean"
 	};
+	static const std::vector<std::string> bridgeKeys = {
+		"auto", "manual"
+	};
+	static const std::vector<std::string> bridgeLabels = {
+		"auto (fetch obfs4)", "manual (custom obfs4)"
+	};
 
 	std::string homepage = config.homepage;
 	std::string download_dir = config.download_dir;
@@ -201,6 +248,10 @@ bool Tui::configScreen(Config &config) {
 	std::string max_redirects = std::to_string(config.max_redirects);
 	std::string max_response_mb = std::to_string(config.max_response_mb);
 	bool allow_private_addresses = config.allow_private_addresses;
+	bool tor_enabled = config.tor_enabled;
+	std::string tor_proxy_host = config.tor_proxy_host;
+	std::string tor_proxy_port = std::to_string(config.tor_proxy_port);
+	std::string tor_manual_bridges = config.tor_manual_bridges;
 	bool enable_ftp = config.protocols.ftp;
 	bool enable_sftp = config.protocols.sftp;
 	bool enable_gopher = config.protocols.gopher;
@@ -228,81 +279,126 @@ bool Tui::configScreen(Config &config) {
 	};
 	size_t version_index = findChoice(versionKeys, config.http_version);
 	size_t theme_index = findChoice(themeKeys, config.theme);
+	size_t bridge_index = findChoice(bridgeKeys, config.tor_bridge_mode);
 
-	auto textField = [](const char *label, FieldKind kind, std::string *text) {
+	auto textField = [](const char *label, FieldKind kind, int tab, std::string *text) {
 		Field field;
 		field.label = label;
 		field.kind = kind;
+		field.tab = tab;
 		field.text = text;
 		return field;
 	};
-	auto choiceField = [](const char *label,
+	auto choiceField = [](const char *label, int tab,
 	                      const std::vector<std::string> *choices,
 	                      const std::vector<std::string> *labels,
 	                      size_t *index) {
 		Field field;
 		field.label = label;
 		field.kind = FieldKind::Choice;
+		field.tab = tab;
 		field.choices = choices;
 		field.choice_labels = labels;
 		field.choice_index = index;
 		return field;
 	};
-	auto toggleField = [](const char *label, bool *toggle) {
+	auto toggleField = [](const char *label, int tab, bool *toggle) {
 		Field field;
 		field.label = label;
 		field.kind = FieldKind::Toggle;
+		field.tab = tab;
 		field.toggle = toggle;
 		return field;
 	};
 
 	std::vector<Field> fields;
-	fields.push_back(textField("Homepage", FieldKind::Text, &homepage));
-	fields.push_back(textField("Download dir", FieldKind::Text, &download_dir));
-	fields.push_back(textField("User agent", FieldKind::Text, &user_agent));
-	fields.push_back(choiceField("HTTP version", &versionKeys, &versionLabels, &version_index));
-	fields.push_back(textField("Connect timeout (s)", FieldKind::Integer, &connect_timeout));
-	fields.push_back(textField("Transfer timeout (s)", FieldKind::Integer, &transfer_timeout));
-	fields.push_back(textField("Max redirects (0=off)", FieldKind::Integer, &max_redirects));
-	fields.push_back(textField("Max response (MiB)", FieldKind::Integer, &max_response_mb));
-	fields.push_back(toggleField("Allow private network", &allow_private_addresses));
-	fields.push_back(toggleField("Enable FTP(S)", &enable_ftp));
-	fields.push_back(toggleField("Enable SFTP/SCP", &enable_sftp));
-	fields.push_back(toggleField("Enable Gopher(S)", &enable_gopher));
-	fields.push_back(toggleField("Enable Gemini", &enable_gemini));
-	fields.push_back(toggleField("Enable Spartan", &enable_spartan));
-	fields.push_back(toggleField("Enable Finger", &enable_finger));
-	fields.push_back(toggleField("Enable local file", &enable_file));
-	fields.push_back(toggleField("Enable SMB", &enable_smb));
-	fields.push_back(toggleField("Directory listings", &directory_listing));
-	fields.push_back(toggleField("Show hidden files", &show_hidden_files));
-	fields.push_back(toggleField("Save history", &save_history));
-	fields.push_back(textField("History limit", FieldKind::Integer, &history_limit));
-	fields.push_back(choiceField("Theme", &themeKeys, &themeLabels, &theme_index));
-	fields.push_back(toggleField("Underline links", &underline_links));
-	fields.push_back(toggleField("Status hints", &status_hints));
-	fields.push_back(textField("Tab width", FieldKind::Integer, &tab_width));
-	fields.push_back(textField("Page width (0=auto)", FieldKind::Integer, &page_width));
+	fields.reserve(FieldCount);
+	fields.push_back(textField("Homepage", FieldKind::Text, TabGeneral, &homepage));
+	fields.push_back(textField("Download dir", FieldKind::Text, TabGeneral, &download_dir));
+	fields.push_back(textField("User agent", FieldKind::Text, TabGeneral, &user_agent));
+	fields.push_back(choiceField("HTTP version", TabNetwork, &versionKeys, &versionLabels,
+	                             &version_index));
+	fields.push_back(textField("Connect timeout (s)", FieldKind::Integer, TabNetwork,
+	                           &connect_timeout));
+	fields.push_back(textField("Transfer timeout (s)", FieldKind::Integer, TabNetwork,
+	                           &transfer_timeout));
+	fields.push_back(textField("Max redirects (0=off)", FieldKind::Integer, TabNetwork,
+	                           &max_redirects));
+	fields.push_back(textField("Max response (MiB)", FieldKind::Integer, TabNetwork,
+	                           &max_response_mb));
+	fields.push_back(toggleField("Allow private network", TabNetwork,
+	                             &allow_private_addresses));
+	fields.push_back(toggleField("Enable Tor", TabTor, &tor_enabled));
+	fields.push_back(textField("Tor proxy host", FieldKind::Text, TabTor, &tor_proxy_host));
+	fields.push_back(textField("Tor proxy port", FieldKind::Integer, TabTor, &tor_proxy_port));
+	fields.push_back(choiceField("Bridge mode", TabTor, &bridgeKeys, &bridgeLabels,
+	                             &bridge_index));
+	fields.push_back(textField("Manual bridges", FieldKind::Multiline, TabTor,
+	                           &tor_manual_bridges));
+	fields.push_back(toggleField("Enable FTP(S)", TabProtocols, &enable_ftp));
+	fields.push_back(toggleField("Enable SFTP/SCP", TabProtocols, &enable_sftp));
+	fields.push_back(toggleField("Enable Gopher(S)", TabProtocols, &enable_gopher));
+	fields.push_back(toggleField("Enable Gemini", TabProtocols, &enable_gemini));
+	fields.push_back(toggleField("Enable Spartan", TabProtocols, &enable_spartan));
+	fields.push_back(toggleField("Enable Finger", TabProtocols, &enable_finger));
+	fields.push_back(toggleField("Enable local file", TabProtocols, &enable_file));
+	fields.push_back(toggleField("Enable SMB", TabProtocols, &enable_smb));
+	fields.push_back(toggleField("Directory listings", TabProtocols, &directory_listing));
+	fields.push_back(toggleField("Show hidden files", TabProtocols, &show_hidden_files));
+	fields.push_back(toggleField("Save history", TabHistory, &save_history));
+	fields.push_back(textField("History limit", FieldKind::Integer, TabHistory,
+	                           &history_limit));
+	fields.push_back(choiceField("Theme", TabDisplay, &themeKeys, &themeLabels,
+	                             &theme_index));
+	fields.push_back(toggleField("Underline links", TabDisplay, &underline_links));
+	fields.push_back(toggleField("Status hints", TabDisplay, &status_hints));
+	fields.push_back(textField("Tab width", FieldKind::Integer, TabDisplay, &tab_width));
+	fields.push_back(textField("Page width (0=auto)", FieldKind::Integer, TabDisplay,
+	                           &page_width));
 
-	const int field_count = static_cast<int>(fields.size());
-	const int save_index = field_count;
-	const int cancel_index = field_count + 1;
-	const int item_count = field_count + 2;
-
+	int active_tab = TabGeneral;
 	int selected = 0;
 	size_t cursor = homepage.size();
 	int scroll_offset = 0;
 	std::string error;
 
+	auto visibleFields = [&]() {
+		std::vector<int> result;
+		for (int i = 0; i < static_cast<int>(fields.size()); ++i) {
+			const Field &field = fields[static_cast<size_t>(i)];
+			if (field.tab != active_tab) {
+				continue;
+			}
+			if (field.tab == TabTor && i != FieldTorEnabled && !tor_enabled) {
+				continue;
+			}
+			if (i == FieldTorManualBridges && bridgeKeys[bridge_index] != "manual") {
+				continue;
+			}
+			result.push_back(i);
+		}
+		return result;
+	};
+
 	auto saveSettings = [&]() -> bool {
 		auto fail = [&](int field_index, std::string message) -> bool {
 			error = std::move(message);
-			selected = field_index;
-			if (field_index >= 0 && field_index < field_count &&
-			    fields[static_cast<size_t>(field_index)].text != nullptr) {
-				cursor = fields[static_cast<size_t>(field_index)].text->size();
-			} else {
-				cursor = 0;
+			if (field_index >= 0 && field_index < FieldCount) {
+				active_tab = fields[static_cast<size_t>(field_index)].tab;
+				std::vector<int> visible = visibleFields();
+				selected = 0;
+				for (size_t i = 0; i < visible.size(); ++i) {
+					if (visible[i] == field_index) {
+						selected = static_cast<int>(i);
+						break;
+					}
+				}
+				if (fields[static_cast<size_t>(field_index)].text != nullptr) {
+					cursor = fields[static_cast<size_t>(field_index)].text->size();
+				} else {
+					cursor = 0;
+				}
+				scroll_offset = 0;
 			}
 			return false;
 		};
@@ -329,6 +425,7 @@ bool Tui::configScreen(Config &config) {
 		int new_history_limit = 0;
 		int new_tab_width = 0;
 		int new_page_width = 0;
+		int new_tor_proxy_port = config.tor_proxy_port;
 		if (!parseInteger(connect_timeout, 1, 3600, new_connect_timeout)) {
 			return fail(FieldConnectTimeout, "Connect timeout must be 1..3600 seconds");
 		}
@@ -354,6 +451,37 @@ bool Tui::configScreen(Config &config) {
 		if (trimmed_agent.empty()) {
 			return fail(FieldUserAgent, "User agent cannot be empty");
 		}
+		std::string new_tor_proxy_host = config.tor_proxy_host;
+		std::string new_tor_manual_bridges = tor_manual_bridges;
+		if (tor_enabled) {
+			new_tor_proxy_host = trimValue(tor_proxy_host);
+			bool valid_host = !new_tor_proxy_host.empty() &&
+				new_tor_proxy_host != "0.0.0.0" &&
+				new_tor_proxy_host != "::" &&
+				new_tor_proxy_host != "[::]";
+			for (unsigned char c : new_tor_proxy_host) {
+				if (!std::isalnum(c) && c != '.' && c != '-' && c != '_' &&
+				    c != ':' && c != '[' && c != ']') {
+					valid_host = false;
+					break;
+				}
+			}
+			if (!valid_host) {
+				return fail(FieldTorProxyHost, "Tor proxy host is invalid");
+			}
+			if (!parseInteger(tor_proxy_port, 1, 65535, new_tor_proxy_port)) {
+				return fail(FieldTorProxyPort, "Tor proxy port must be 1..65535");
+			}
+			if (bridgeKeys[bridge_index] == "manual") {
+				std::string bridge_error;
+				new_tor_manual_bridges =
+					normalize_bridge_lines(tor_manual_bridges, bridge_error);
+				if (!bridge_error.empty()) {
+					return fail(FieldTorManualBridges,
+					            "Manual bridges: " + bridge_error);
+				}
+			}
+		}
 
 		Config updated = config;
 		updated.homepage = trimValue(homepage);
@@ -365,6 +493,11 @@ bool Tui::configScreen(Config &config) {
 		updated.max_redirects = new_max_redirects;
 		updated.max_response_mb = new_max_response;
 		updated.allow_private_addresses = allow_private_addresses;
+		updated.tor_enabled = tor_enabled;
+		updated.tor_proxy_host = new_tor_proxy_host;
+		updated.tor_proxy_port = new_tor_proxy_port;
+		updated.tor_bridge_mode = bridgeKeys[bridge_index];
+		updated.tor_manual_bridges = new_tor_manual_bridges;
 		updated.protocols.ftp = enable_ftp;
 		updated.protocols.sftp = enable_sftp;
 		updated.protocols.gopher = enable_gopher;
@@ -397,8 +530,17 @@ bool Tui::configScreen(Config &config) {
 		const int height = LINES;
 		const int width = COLS;
 
+		std::vector<int> visible = visibleFields();
+		const int visible_count = static_cast<int>(visible.size());
+		const int save_index = visible_count;
+		const int cancel_index = visible_count + 1;
+		const int item_count = visible_count + 2;
+		if (selected >= item_count) {
+			selected = visible_count > 0 ? 0 : save_index;
+		}
+
 		int panel_w = std::min(width, std::min(78, std::max(36, width - 4)));
-		int panel_h = std::min(height, 23);
+		int panel_h = std::min(height, 24);
 		int px = std::max(0, (width - panel_w) / 2);
 		int py = std::max(0, (height - panel_h) / 2);
 
@@ -456,81 +598,184 @@ bool Tui::configScreen(Config &config) {
 		std::string path_line = "File: " + config.path;
 		put(py + 1, px + 2, path_line, panel_w - 4, A_DIM, 1);
 
+		const attr_t active_attr = has_colors_ ? A_BOLD : A_REVERSE;
+		int tab_x = px + 2;
+		for (int tab = 0; tab < TabCount; ++tab) {
+			std::string label = std::string(tab == active_tab ? "[ " : "  ") +
+				tabNames[tab] + (tab == active_tab ? " ]" : "  ");
+			int tab_width_px = static_cast<int>(label.size());
+			if (tab_x + tab_width_px > px + panel_w - 2) {
+				break;
+			}
+			put(py + 2, tab_x, label, tab_width_px,
+			    tab == active_tab ? active_attr : A_NORMAL,
+			    tab == active_tab ? 3 : 1);
+			tab_x += tab_width_px;
+		}
+
 		const int label_x = px + 2;
 		const int label_w = std::clamp(panel_w - 26, 10, 22);
 		const int box_x = label_x + label_w + 1;
 		const int box_w = std::max(3, (px + panel_w - 2) - box_x);
 		const int inner_w = std::max(1, box_w - 2);
-		const int field_area_y = py + 3;
-		const int field_rows = std::max(1, panel_h - 7);
+		const int field_area_y = py + 4;
+		const int button_row = py + panel_h - 4;
+		const int field_rows = std::max(1, button_row - field_area_y);
 
-		if (selected < field_count) {
+		auto fieldHeight = [&](int field_index) {
+			const Field &field = fields[static_cast<size_t>(field_index)];
+			if (field.kind != FieldKind::Multiline || field.text == nullptr) {
+				return 1;
+			}
+			int line_count = static_cast<int>(splitValueLines(*field.text).size());
+			return std::clamp(line_count, 1, std::min(4, field_rows));
+		};
+		if (selected < visible_count) {
 			if (selected < scroll_offset) {
 				scroll_offset = selected;
-			} else if (selected >= scroll_offset + field_rows) {
-				scroll_offset = selected - field_rows + 1;
+			}
+			while (scroll_offset < selected) {
+				int used_rows = 0;
+				for (int position = scroll_offset; position <= selected; ++position) {
+					used_rows += fieldHeight(visible[static_cast<size_t>(position)]);
+				}
+				if (used_rows <= field_rows) {
+					break;
+				}
+				++scroll_offset;
 			}
 		}
-		scroll_offset = std::clamp(scroll_offset, 0, std::max(0, field_count - field_rows));
+		scroll_offset = std::clamp(scroll_offset, 0, std::max(0, visible_count - 1));
 
-		const attr_t active_attr = has_colors_ ? A_BOLD : A_REVERSE;
+		auto putPaddedLabel = [&](int row, const std::string &label, bool active) {
+			std::string padded = label;
+			if (static_cast<int>(padded.size()) < label_w) {
+				padded.append(static_cast<size_t>(label_w - static_cast<int>(padded.size())), ' ');
+			}
+			put(row, label_x, padded, label_w, active ? active_attr : A_NORMAL, 4);
+		};
+		auto putWideValue = [&](int row, int col, const std::wstring &shown,
+		                       bool active) {
+			if (row < 0 || row >= height || col < 0 || col >= width) {
+				return;
+			}
+			if (has_colors_) {
+				attron(COLOR_PAIR(active ? 3 : 1));
+			}
+			attron(active ? active_attr : A_NORMAL);
+			mvaddnwstr(row, col, shown.c_str(), inner_w);
+			attroff(active ? active_attr : A_NORMAL);
+			if (has_colors_) {
+				attroff(COLOR_PAIR(active ? 3 : 1));
+			}
+		};
+
 		int cursor_x = 0;
 		int cursor_y = 0;
-		for (int visible_row = 0; visible_row < field_rows; ++visible_row) {
-			int index = scroll_offset + visible_row;
-			if (index >= field_count) {
+		int row = field_area_y;
+		for (int position = scroll_offset; position < visible_count; ++position) {
+			int field_index = visible[static_cast<size_t>(position)];
+			bool active = selected == position;
+			const Field &field = fields[static_cast<size_t>(field_index)];
+			int height_rows = fieldHeight(field_index);
+			if (row + height_rows > field_area_y + field_rows) {
 				break;
 			}
-			int row = field_area_y + visible_row;
-			bool active = selected == index;
-			const Field &field = fields[static_cast<size_t>(index)];
-			std::string label = field.label;
-			if (static_cast<int>(label.size()) < label_w) {
-				label.append(static_cast<size_t>(label_w - static_cast<int>(label.size())), ' ');
-			}
-			put(row, label_x, label, label_w, active ? active_attr : A_NORMAL, 4);
 
 			if (field.kind == FieldKind::Toggle) {
+				putPaddedLabel(row, field.label, active);
 				bool on = field.toggle != nullptr && *field.toggle;
 				std::string toggle = std::string(on ? "[x] " : "[ ] ") +
 					(on ? "enabled" : "disabled");
 				put(row, box_x, toggle, inner_w + 2, active ? active_attr : A_NORMAL,
 				    active ? 3 : 1);
+				++row;
 				continue;
 			}
 
-			put(row, box_x, "[", 1, active ? active_attr : A_NORMAL, active ? 3 : 1);
 			if (field.kind == FieldKind::Choice) {
+				putPaddedLabel(row, field.label, active);
 				std::string choice;
 				if (field.choice_labels != nullptr && field.choice_index != nullptr &&
 				    *field.choice_index < field.choice_labels->size()) {
 					choice = "< " + (*field.choice_labels)[*field.choice_index] + " >";
 				}
+				put(row, box_x, "[", 1, active ? active_attr : A_NORMAL, active ? 3 : 1);
 				put(row, box_x + 1, choice, inner_w, active ? active_attr : A_NORMAL,
 				    active ? 3 : 1);
-			} else if (field.text != nullptr) {
+				put(row, box_x + 1 + inner_w, "]", 1, active ? active_attr : A_NORMAL,
+				    active ? 3 : 1);
+				++row;
+				continue;
+			}
+
+			if (field.kind == FieldKind::Multiline && field.text != nullptr) {
+				std::string &value = *field.text;
+				std::vector<LineRange> lines = splitValueLines(value);
+				int total_lines = static_cast<int>(lines.size());
+				int shown_lines = std::min(height_rows, total_lines);
+				int active_line = 0;
+				size_t active_offset = 0;
+				if (active) {
+					for (int i = 0; i < total_lines; ++i) {
+						size_t start = lines[static_cast<size_t>(i)].start;
+						size_t end = lines[static_cast<size_t>(i)].end;
+						if (cursor <= end || i == total_lines - 1) {
+							active_line = i;
+							active_offset = cursor > start ? cursor - start : 0;
+							break;
+						}
+					}
+				}
+				int first_line = 0;
+				if (total_lines > shown_lines && active) {
+					first_line = std::clamp(active_line - shown_lines + 1, 0,
+					                        total_lines - shown_lines);
+				}
+				for (int shown_index = 0; shown_index < shown_lines; ++shown_index) {
+					int line_index = first_line + shown_index;
+					int current_row = row + shown_index;
+					if (shown_index == 0) {
+						putPaddedLabel(current_row, field.label, active);
+					}
+					put(current_row, box_x, shown_index == 0 ? "[" : "|", 1,
+					    active ? active_attr : A_NORMAL, active ? 3 : 1);
+					const LineRange &range = lines[static_cast<size_t>(line_index)];
+					std::string line = value.substr(range.start, range.end - range.start);
+					bool line_active = active && line_index == active_line;
+					int value_cursor_col = 0;
+					std::wstring shown = visibleValue(
+						line, inner_w, line_active ? active_offset : line.size(),
+						line_active, value_cursor_col);
+					putWideValue(current_row, box_x + 1, shown, line_active);
+					if (line_active) {
+						cursor_x = box_x + 1 + value_cursor_col;
+						cursor_y = current_row;
+					}
+					put(current_row, box_x + 1 + inner_w,
+					    shown_index == shown_lines - 1 ? "]" : "|", 1,
+					    active ? active_attr : A_NORMAL, active ? 3 : 1);
+				}
+				row += height_rows;
+				continue;
+			}
+
+			if (field.text != nullptr) {
+				putPaddedLabel(row, field.label, active);
 				std::string &value = *field.text;
 				int value_cursor_col = 0;
 				std::wstring shown = visibleValue(value, inner_w,
 					active ? cursor : value.size(), active, value_cursor_col);
-				if (row >= 0 && row < height && box_x + 1 >= 0 && box_x + 1 < width) {
-					if (has_colors_) {
-						attron(COLOR_PAIR(active ? 3 : 1));
-					}
-					attron(active ? active_attr : A_NORMAL);
-					mvaddnwstr(row, box_x + 1, shown.c_str(), inner_w);
-					attroff(active ? active_attr : A_NORMAL);
-					if (has_colors_) {
-						attroff(COLOR_PAIR(active ? 3 : 1));
-					}
-				}
+				put(row, box_x, "[", 1, active ? active_attr : A_NORMAL, active ? 3 : 1);
+				putWideValue(row, box_x + 1, shown, active);
 				if (active) {
 					cursor_x = box_x + 1 + value_cursor_col;
 					cursor_y = row;
 				}
+				put(row, box_x + 1 + inner_w, "]", 1, active ? active_attr : A_NORMAL,
+				    active ? 3 : 1);
+				++row;
 			}
-			put(row, box_x + 1 + inner_w, "]", 1, active ? active_attr : A_NORMAL,
-			    active ? 3 : 1);
 		}
 
 		const std::string save_label = "[ Save ]";
@@ -538,7 +783,6 @@ bool Tui::configScreen(Config &config) {
 		int button_total = static_cast<int>(save_label.size() + cancel_label.size()) + 3;
 		int save_x = px + std::max(2, (panel_w - button_total) / 2);
 		int cancel_x = save_x + static_cast<int>(save_label.size()) + 3;
-		int button_row = py + field_rows + 3;
 		put(button_row, save_x, save_label, static_cast<int>(save_label.size()),
 		    selected == save_index ? active_attr : A_NORMAL,
 		    selected == save_index ? 3 : 1);
@@ -547,21 +791,32 @@ bool Tui::configScreen(Config &config) {
 		    selected == cancel_index ? 3 : 1);
 
 		const std::string hint1 =
-			"Tab/Up/Down: fields | Enter: save | Esc: cancel";
+			"PgUp/PgDn: tabs | Tab: fields | Enter: save | Esc: cancel";
 		const std::string hint2 =
 			"Left/Right: cursor/change | Space: toggle | Ctrl-U: clear";
+		const std::string hint_multiline =
+			"Enter: newline | Ctrl-S: save | Left/Right: cursor | Ctrl-U: clear";
+		bool multiline_active = false;
+		if (selected < visible_count) {
+			const Field &active_field =
+				fields[static_cast<size_t>(visible[static_cast<size_t>(selected)])];
+			multiline_active = active_field.kind == FieldKind::Multiline;
+		}
 		int hint_row = button_row + 1;
 		put(hint_row, px + 2, hint1, panel_w - 4, A_DIM, 1);
 		if (!error.empty()) {
 			put(hint_row + 1, px + 2, error, panel_w - 4, A_BOLD, 2);
 		} else {
-			put(hint_row + 1, px + 2, hint2, panel_w - 4, A_DIM, 1);
+			put(hint_row + 1, px + 2,
+			    multiline_active ? hint_multiline : hint2, panel_w - 4, A_DIM, 1);
 		}
 
-		if (selected < field_count && cursor_y >= 0 && cursor_y < height) {
-			const Field &active_field = fields[static_cast<size_t>(selected)];
+		if (selected < visible_count && cursor_y >= 0 && cursor_y < height) {
+			const Field &active_field =
+				fields[static_cast<size_t>(visible[static_cast<size_t>(selected)])];
 			if (active_field.kind == FieldKind::Text ||
-			    active_field.kind == FieldKind::Integer) {
+			    active_field.kind == FieldKind::Integer ||
+			    active_field.kind == FieldKind::Multiline) {
 				curs_set(1);
 				move(cursor_y, std::clamp(cursor_x, 0, std::max(0, width - 1)));
 			} else {
@@ -586,24 +841,41 @@ bool Tui::configScreen(Config &config) {
 		if (ch == KEY_RESIZE) {
 			continue;
 		}
+		if (ch == KEY_PPAGE || ch == 2 || ch == KEY_NPAGE || ch == 6) {
+			int direction = (ch == KEY_PPAGE || ch == 2) ? -1 : 1;
+			active_tab = (active_tab + direction + TabCount) % TabCount;
+			selected = 0;
+			scroll_offset = 0;
+			continue;
+		}
 		if (ch == L'\t' || ch == KEY_DOWN) {
 			selected = (selected + 1) % item_count;
-			if (selected < field_count && fields[static_cast<size_t>(selected)].text != nullptr) {
-				cursor = fields[static_cast<size_t>(selected)].text->size();
+			if (selected < visible_count) {
+				const Field &field =
+					fields[static_cast<size_t>(visible[static_cast<size_t>(selected)])];
+				if (field.text != nullptr) {
+					cursor = field.text->size();
+				}
 			}
 			continue;
 		}
 		if (ch == KEY_BTAB || ch == KEY_UP) {
 			selected = (selected + item_count - 1) % item_count;
-			if (selected < field_count && fields[static_cast<size_t>(selected)].text != nullptr) {
-				cursor = fields[static_cast<size_t>(selected)].text->size();
+			if (selected < visible_count) {
+				const Field &field =
+					fields[static_cast<size_t>(visible[static_cast<size_t>(selected)])];
+				if (field.text != nullptr) {
+					cursor = field.text->size();
+				}
 			}
 			continue;
 		}
 
-		if (selected < field_count) {
-			Field &field = fields[static_cast<size_t>(selected)];
-			if (field.kind == FieldKind::Text || field.kind == FieldKind::Integer) {
+		if (selected < visible_count) {
+			int field_index = visible[static_cast<size_t>(selected)];
+			Field &field = fields[static_cast<size_t>(field_index)];
+			if (field.kind == FieldKind::Text || field.kind == FieldKind::Integer ||
+			    field.kind == FieldKind::Multiline) {
 				std::string &value = *field.text;
 				if (ch == KEY_LEFT) {
 					moveCursorLeft(value, cursor);
@@ -634,7 +906,19 @@ bool Tui::configScreen(Config &config) {
 					cursor = 0;
 					continue;
 				}
+				if (ch == 19) { // Ctrl-S
+					if (saveSettings()) {
+						curs_set(0);
+						return true;
+					}
+					continue;
+				}
 				if (ch == L'\n' || ch == L'\r' || ch == KEY_ENTER) {
+					if (field.kind == FieldKind::Multiline) {
+						value.insert(cursor, 1, '\n');
+						++cursor;
+						continue;
+					}
 					if (saveSettings()) {
 						curs_set(0);
 						return true;
@@ -686,6 +970,10 @@ bool Tui::configScreen(Config &config) {
 			if (field.toggle != nullptr) {
 				if (ch == KEY_LEFT || ch == KEY_RIGHT || ch == L' ') {
 					*field.toggle = !*field.toggle;
+					if (field_index == FieldTorEnabled && !tor_enabled) {
+						selected = 0;
+						scroll_offset = 0;
+					}
 					continue;
 				}
 				if (ch == L'\n' || ch == L'\r' || ch == KEY_ENTER) {
@@ -700,6 +988,17 @@ bool Tui::configScreen(Config &config) {
 
 		if (ch == KEY_LEFT || ch == KEY_RIGHT) {
 			selected = selected == save_index ? cancel_index : save_index;
+			continue;
+		}
+		if (ch == L' ' && (selected == save_index || selected == cancel_index)) {
+			if (selected == cancel_index) {
+				curs_set(0);
+				return false;
+			}
+			if (saveSettings()) {
+				curs_set(0);
+				return true;
+			}
 			continue;
 		}
 		if (ch == L'\n' || ch == L'\r' || ch == KEY_ENTER) {

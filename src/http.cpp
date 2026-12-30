@@ -123,6 +123,29 @@ bool is_public_ipv6(const struct in6_addr &addr) {
 	return (static_cast<unsigned>(b[0]) & 0xe0U) == 0x20U;
 }
 
+bool is_loopback_sockaddr(const void *address) {
+	if (address == nullptr) {
+		return false;
+	}
+	const auto *sa = reinterpret_cast<const struct sockaddr *>(address);
+	if (sa->sa_family == AF_INET) {
+		const auto *in = reinterpret_cast<const struct sockaddr_in *>(sa);
+		const auto *b = reinterpret_cast<const unsigned char *>(&in->sin_addr.s_addr);
+		return b[0] == 127;
+	}
+	if (sa->sa_family == AF_INET6) {
+		const auto *in6 = reinterpret_cast<const struct sockaddr_in6 *>(sa);
+		const unsigned char *b = in6->sin6_addr.s6_addr;
+		for (int i = 0; i < 15; ++i) {
+			if (b[i] != 0) {
+				return false;
+			}
+		}
+		return b[15] == 1;
+	}
+	return false;
+}
+
 curl_socket_t open_socket_callback(void *clientp, curlsocktype purpose,
                                    struct curl_sockaddr *address) {
 	(void)purpose;
@@ -139,7 +162,14 @@ curl_socket_t open_socket_callback(void *clientp, curlsocktype purpose,
 			 address->addrlen >= sizeof(struct sockaddr_in)) ||
 			(address->family == AF_INET6 &&
 			 address->addrlen >= sizeof(struct sockaddr_in6));
-		if (!valid_length || !is_public_sockaddr(&address->addr)) {
+		if (!valid_length) {
+			guard->blocked = true;
+			return CURL_SOCKET_BAD;
+		}
+		if (guard->allow_loopback && is_loopback_sockaddr(&address->addr)) {
+			return ::socket(address->family, address->socktype, address->protocol);
+		}
+		if (!is_public_sockaddr(&address->addr)) {
 			guard->blocked = true;
 			return CURL_SOCKET_BAD;
 		}
@@ -298,6 +328,18 @@ void HttpClient::setProtocolSettings(const ProtocolSettings &protocols) {
 	protocols_ = protocols;
 }
 
+void HttpClient::setTorProxy(bool enabled, const std::string &host, int port) {
+	tor_enabled_ = enabled;
+	std::string clean;
+	for (unsigned char c : host) {
+		if (c >= 0x21 && c != 0x7f) {
+			clean.push_back(static_cast<char>(c));
+		}
+	}
+	tor_proxy_host_ = clean.empty() ? "127.0.0.1" : clean;
+	tor_proxy_port_ = port > 0 && port <= 65535 ? port : 9050;
+}
+
 void HttpClient::setTimeouts(long connect_timeout_seconds, long transfer_timeout_seconds) {
 	if (connect_timeout_seconds > 0) {
 		connect_timeout_seconds_ = connect_timeout_seconds;
@@ -318,9 +360,27 @@ void HttpClient::setMaxResponseBytes(size_t bytes) {
 FetchResult HttpClient::perform(const std::string &url, const std::string *body,
                                 const std::string &content_type) {
 	FetchResult result;
-	std::string scheme = url_scheme(url);
+	std::string request_url = url;
+	std::string scheme = url_scheme(request_url);
+	if (scheme == "tor") {
+		if (!tor_enabled_) {
+			result.error = "Tor is disabled; enable Tor to open tor:// URLs";
+			return result;
+		}
+		request_url = tor_url_to_http(request_url);
+		scheme = "http";
+	}
 	if (!protocols_.allows(scheme)) {
 		result.error = "protocol disabled: " + scheme;
+		return result;
+	}
+	bool onion = is_onion_url(request_url);
+	if (onion && scheme != "http" && scheme != "https") {
+		result.error = "Tor .onion URLs support only HTTP(S)";
+		return result;
+	}
+	if (onion && !tor_enabled_) {
+		result.error = "Tor is disabled; enable Tor to open .onion URLs";
 		return result;
 	}
 	if (is_native_scheme(scheme)) {
@@ -339,7 +399,7 @@ FetchResult HttpClient::perform(const std::string &url, const std::string *body,
 		options.max_response_bytes = max_response_bytes_;
 		bool no_memory = false;
 		NativeResult native = native_fetch(
-			url, options,
+			request_url, options,
 			[&](const char *data, size_t size) {
 				try {
 					result.html.append(data, size);
@@ -373,7 +433,14 @@ FetchResult HttpClient::perform(const std::string &url, const std::string *body,
 
 	// curl_easy_reset сохраняет cookie-движок и соединения.
 	curl_easy_reset(curl_);
-	curl_easy_setopt(curl_, CURLOPT_URL, url.c_str());
+	bool via_tor = tor_enabled_ && (scheme == "http" || scheme == "https");
+	if (via_tor) {
+		std::string proxy = "socks5h://" + tor_proxy_host_ + ":" +
+			std::to_string(tor_proxy_port_);
+		curl_easy_setopt(curl_, CURLOPT_PROXY, proxy.c_str());
+		curl_easy_setopt(curl_, CURLOPT_NOPROXY, "");
+	}
+	curl_easy_setopt(curl_, CURLOPT_URL, request_url.c_str());
 	curl_easy_setopt(curl_, CURLOPT_USERAGENT, user_agent_.c_str());
 	if (max_redirects_ > 0) {
 		curl_easy_setopt(curl_, CURLOPT_FOLLOWLOCATION, 1L);
@@ -395,6 +462,7 @@ FetchResult HttpClient::perform(const std::string &url, const std::string *body,
 	apply_http_protocols(curl_, protocols_);
 	PrivateNetworkGuard guard;
 	guard.allow_private_addresses = allow_private_addresses_;
+	guard.allow_loopback = via_tor;
 	apply_private_network_guard(curl_, &guard);
 
 	struct curl_slist *headers = nullptr;

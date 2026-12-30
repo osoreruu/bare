@@ -30,6 +30,32 @@ static std::string trim(const std::string &value) {
 	return value.substr(start, end - start);
 }
 
+static std::string encodeNewlines(const std::string &s) {
+	std::string result;
+	for (char c : s) {
+		if (c == '\n') {
+			result += "\\n";
+		} else {
+			result += c;
+		}
+	}
+	return result;
+}
+
+static std::string decodeNewlines(const std::string &s) {
+	std::string result;
+	for (size_t i = 0; i < s.size();) {
+		if (s[i] == '\\' && i + 1 < s.size() && s[i + 1] == 'n') {
+			result += '\n';
+			i += 2;
+		} else {
+			result += s[i];
+			++i;
+		}
+	}
+	return result;
+}
+
 static bool parseBool(const std::string &value, bool &result) {
 	std::string lowered = value;
 	for (char &c : lowered) {
@@ -93,6 +119,15 @@ Config::Config() {
 		defaults += "max_redirects=5\n";
 		defaults += "# allow connections to private/loopback/link-local addresses (0 = blocked)\n";
 		defaults += "allow_private_addresses=0\n";
+		defaults += "# enable Tor and route HTTP(S)/.onion/tor:// URLs through its SOCKS proxy\n";
+		defaults += "tor_enabled=0\n";
+		defaults += "# Tor SOCKS proxy host and port\n";
+		defaults += "tor_proxy_host=127.0.0.1\n";
+		defaults += "tor_proxy_port=9050\n";
+		defaults += "# Tor bridge mode: auto or manual\n";
+		defaults += "tor_bridge_mode=auto\n";
+		defaults += "# custom obfs4 bridges (one per line)\n";
+		defaults += "tor_manual_bridges=\n";
 		defaults += "# protocol families for non-HTTP(S) browsing (0 = disabled)\n";
 		defaults += "enable_ftp=1\n";
 		defaults += "enable_sftp=1\n";
@@ -164,6 +199,28 @@ Config::Config() {
 			parseBoundedInt(value, 0, 100, max_redirects);
 		} else if (key == "allow_private_addresses") {
 			parseBool(value, allow_private_addresses);
+		} else if (key == "tor_enabled") {
+			parseBool(value, tor_enabled);
+		} else if (key == "tor_proxy_host") {
+			bool valid = !value.empty() && value != "0.0.0.0" &&
+				value != "::" && value != "[::]";
+			for (unsigned char c : value) {
+				if (std::isspace(c) || c < 0x20 || c == 0x7f) {
+					valid = false;
+					break;
+				}
+			}
+			if (valid) {
+				tor_proxy_host = value;
+			}
+		} else if (key == "tor_proxy_port") {
+			parseBoundedInt(value, 1, 65535, tor_proxy_port);
+		} else if (key == "tor_bridge_mode") {
+			if (value == "auto" || value == "manual") {
+				tor_bridge_mode = value;
+			}
+		} else if (key == "tor_manual_bridges") {
+			tor_manual_bridges = decodeNewlines(value);
 		} else if (key == "enable_ftp") {
 			parseBool(value, protocols.ftp);
 		} else if (key == "enable_sftp") {
@@ -221,6 +278,11 @@ bool Config::save() const {
 	content += "# allow connections to private/loopback/link-local addresses (0 = blocked)\n";
 	content += "allow_private_addresses=" +
 		std::string(allow_private_addresses ? "1" : "0") + "\n";
+	content += "tor_enabled=" + std::string(tor_enabled ? "1" : "0") + "\n";
+	content += "tor_proxy_host=" + tor_proxy_host + "\n";
+	content += "tor_proxy_port=" + std::to_string(tor_proxy_port) + "\n";
+	content += "tor_bridge_mode=" + tor_bridge_mode + "\n";
+	content += "tor_manual_bridges=" + encodeNewlines(tor_manual_bridges) + "\n";
 	content += "# protocol families for non-HTTP(S) browsing (0 = disabled)\n";
 	content += "enable_ftp=" + std::string(protocols.ftp ? "1" : "0") + "\n";
 	content += "enable_sftp=" + std::string(protocols.sftp ? "1" : "0") + "\n";

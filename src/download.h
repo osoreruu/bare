@@ -14,6 +14,9 @@ struct DownloadOptions {
 	long max_redirects = 5;
 	std::string user_agent = "BareBrowser/0.2 (contact@example.com)";
 	bool allow_private_addresses = false;
+	bool tor_enabled = false;
+	std::string tor_proxy_host = "127.0.0.1";
+	int tor_proxy_port = 9050;
 	ProtocolSettings protocols;
 };
 
