@@ -269,6 +269,7 @@ bool connectHost(const std::string &host, const std::string &port,
 		error = "host resolution failed: no addresses";
 		return false;
 	}
+	AddrInfoGuard addresses_guard(addresses);
 
 	Deadline deadline = deadlineAfter(options.connect_timeout_seconds);
 	bool sawBlocked = false;
@@ -312,12 +313,10 @@ bool connectHost(const std::string &host, const std::string &port,
 				continue;
 			}
 		}
-		::freeaddrinfo(addresses);
 		fd = candidate;
 		candidate_guard.release();
 		return true;
 	}
-	::freeaddrinfo(addresses);
 
 	if (last_error == ETIMEDOUT) {
 		error = "connection timed out";

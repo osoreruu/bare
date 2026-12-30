@@ -194,6 +194,7 @@ int connect_tcp(const std::string &host, int port, int timeout_ms) {
 	if (::getaddrinfo(connect_host.c_str(), service.c_str(), &hints, &addresses) != 0) {
 		return -1;
 	}
+	AddrInfoGuard addresses_guard(addresses);
 	int connected_fd = -1;
 	for (struct addrinfo *address = addresses; address != nullptr && connected_fd < 0;
 	     address = address->ai_next) {
@@ -226,7 +227,6 @@ int connect_tcp(const std::string &host, int port, int timeout_ms) {
 			fd_guard.release();
 		}
 	}
-	::freeaddrinfo(addresses);
 	return connected_fd;
 }
 

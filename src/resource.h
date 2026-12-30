@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdio>
+#include <netdb.h>
 #include <string>
 #include <unistd.h>
 
@@ -55,4 +56,19 @@ public:
 	void release() { file_ = nullptr; }
 private:
 	FILE *file_ = nullptr;
+};
+
+// RAII guard for addrinfo results.
+class AddrInfoGuard {
+public:
+	explicit AddrInfoGuard(addrinfo *addresses) : addresses_(addresses) {}
+	~AddrInfoGuard() {
+		if (addresses_ != nullptr) {
+			::freeaddrinfo(addresses_);
+		}
+	}
+	void release() { addresses_ = nullptr; }
+	addrinfo *get() const { return addresses_; }
+private:
+	addrinfo *addresses_ = nullptr;
 };
