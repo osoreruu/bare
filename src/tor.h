@@ -23,6 +23,10 @@ std::string tor_install_hint_from_os_release(const std::string &content);
 // Returns normalized lines separated by '\n'; on failure sets `error`.
 std::string normalize_bridge_lines(const std::string &raw, std::string &error);
 
+// Extracts normalized obfs4 bridge lines from a Tor Project Moat JSON response
+// (either raw bridge strings or bridge objects with type/address/port/etc.).
+std::string parse_moat_bridges(const std::string &response, std::string &error);
+
 // Builds a standalone torrc for the local Tor process. Returns an empty string
 // and sets `error` when the configuration or paths are invalid.
 std::string generate_torrc(const Config &config, const std::string &bridge_lines,

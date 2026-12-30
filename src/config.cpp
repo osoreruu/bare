@@ -89,7 +89,23 @@ static bool parseBoundedInt(const std::string &value, int minimum, int maximum,
 
 bool valid_theme(const std::string &theme) {
 	return theme == "default" || theme == "mono" || theme == "green" ||
-	       theme == "amber" || theme == "ocean";
+	       theme == "amber" || theme == "ocean" || theme == "nord" ||
+	       theme == "gruvbox" || theme == "solarized" || theme == "dracula" ||
+	       theme == "rose-pine" || theme == "tokyo" || theme == "catppuccin" ||
+	       theme == "matrix";
+}
+
+bool valid_color(const std::string &color) {
+	if (color.empty()) {
+		return true;
+	}
+	return color == "black" || color == "red" || color == "green" ||
+	       color == "yellow" || color == "blue" || color == "magenta" ||
+	       color == "cyan" || color == "white" || color == "bright_black" ||
+	       color == "bright_red" || color == "bright_green" ||
+	       color == "bright_yellow" || color == "bright_blue" ||
+	       color == "bright_magenta" || color == "bright_cyan" ||
+	       color == "bright_white";
 }
 
 Config::Config() {
@@ -144,9 +160,19 @@ Config::Config() {
 		defaults += "history_limit=500\n";
 		defaults += "# record visited pages in history (0 = disabled, incognito-like)\n";
 		defaults += "save_history=1\n";
-		defaults += "# visual theme: default, mono, green, amber, ocean\n";
+		defaults += "# visual theme: default, mono, green, amber, ocean, nord, gruvbox, solarized, dracula, rose-pine, tokyo, catppuccin, matrix\n";
 		defaults += "theme=default\n";
-		defaults += "# underline links and show navigation hints in the status bar\n";
+		defaults += "# color overrides (empty = theme): black/red/green/yellow/blue/magenta/cyan/white or bright_*\n";
+		defaults += "link_color=\n";
+		defaults += "fragment_color=\n";
+		defaults += "control_color=\n";
+		defaults += "accent_color=\n";
+		defaults += "selection_fg=\n";
+		defaults += "selection_bg=\n";
+		defaults += "status_fg=\n";
+		defaults += "status_bg=\n";
+		defaults += "# show ASCII logo on start screen, underline links, and show navigation hints\n";
+		defaults += "show_logo=1\n";
 		defaults += "underline_links=1\n";
 		defaults += "status_hints=1\n";
 		defaults += "# tab width in spaces and maximum page width (0 = full terminal)\n";
@@ -245,6 +271,40 @@ Config::Config() {
 			if (valid_theme(value)) {
 				theme = value;
 			}
+		} else if (key == "link_color") {
+			if (valid_color(value)) {
+				link_color = value;
+			}
+		} else if (key == "fragment_color") {
+			if (valid_color(value)) {
+				fragment_color = value;
+			}
+		} else if (key == "control_color") {
+			if (valid_color(value)) {
+				control_color = value;
+			}
+		} else if (key == "accent_color") {
+			if (valid_color(value)) {
+				accent_color = value;
+			}
+		} else if (key == "selection_fg") {
+			if (valid_color(value)) {
+				selection_fg = value;
+			}
+		} else if (key == "selection_bg") {
+			if (valid_color(value)) {
+				selection_bg = value;
+			}
+		} else if (key == "status_fg") {
+			if (valid_color(value)) {
+				status_fg = value;
+			}
+		} else if (key == "status_bg") {
+			if (valid_color(value)) {
+				status_bg = value;
+			}
+		} else if (key == "show_logo") {
+			parseBool(value, show_logo);
 		} else if (key == "underline_links") {
 			parseBool(value, underline_links);
 		} else if (key == "status_hints") {
@@ -301,9 +361,19 @@ bool Config::save() const {
 	content += "history_limit=" + std::to_string(history_limit) + "\n";
 	content += "# record visited pages in history (0 = disabled, incognito-like)\n";
 	content += "save_history=" + std::string(save_history ? "1" : "0") + "\n";
-	content += "# visual theme: default, mono, green, amber, ocean\n";
+	content += "# visual theme: default, mono, green, amber, ocean, nord, gruvbox, solarized, dracula, rose-pine, tokyo, catppuccin, matrix\n";
 	content += "theme=" + theme + "\n";
-	content += "# underline links and show navigation hints in the status bar\n";
+	content += "# color overrides (empty = theme): black/red/green/yellow/blue/magenta/cyan/white or bright_*\n";
+	content += "link_color=" + link_color + "\n";
+	content += "fragment_color=" + fragment_color + "\n";
+	content += "control_color=" + control_color + "\n";
+	content += "accent_color=" + accent_color + "\n";
+	content += "selection_fg=" + selection_fg + "\n";
+	content += "selection_bg=" + selection_bg + "\n";
+	content += "status_fg=" + status_fg + "\n";
+	content += "status_bg=" + status_bg + "\n";
+	content += "# show ASCII logo on start screen, underline links, and show navigation hints\n";
+	content += "show_logo=" + std::string(show_logo ? "1" : "0") + "\n";
 	content += "underline_links=" + std::string(underline_links ? "1" : "0") + "\n";
 	content += "status_hints=" + std::string(status_hints ? "1" : "0") + "\n";
 	content += "# tab width in spaces and maximum page width (0 = full terminal)\n";

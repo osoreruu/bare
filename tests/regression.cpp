@@ -2142,6 +2142,29 @@ void testTorRouting() {
 	           error).empty() &&
 	       !error.empty());
 
+	error.clear();
+	std::string moat_raw = parse_moat_bridges(
+	    "{\"data\":[{\"id\":\"x\",\"attributes\":{\"bridges\":["
+	    "\"obfs4 192.0.2.1:443 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA cert=CCCC iat-mode=0\""
+	    "]} }]}",
+	    error);
+	assert(error.empty());
+	assert(moat_raw ==
+	       "Bridge obfs4 192.0.2.1:443 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA cert=CCCC iat-mode=0");
+	error.clear();
+	std::string moat_objects = parse_moat_bridges(
+	    "{\"data\":[{\"type\":\"circumvention\",\"attributes\":{\"bridges\":["
+	    "{\"type\":\"obfs4\",\"address\":\"192.0.2.2\",\"port\":8443,"
+	    "\"fingerprint\":\"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\","
+	    "\"cert\":\"DDDD\",\"iat-mode\":0}]}}]}",
+	    error);
+	assert(error.empty());
+	assert(moat_objects ==
+	       "Bridge obfs4 192.0.2.2:8443 BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB cert=DDDD iat-mode=0");
+	error.clear();
+	assert(parse_moat_bridges("{\"bridges\":[]}", error).empty());
+	assert(error.find("no obfs4") != std::string::npos);
+
 	Config tor_config;
 	tor_config.tor_proxy_host = "127.0.0.1";
 	tor_config.tor_proxy_port = 9050;
@@ -2260,6 +2283,21 @@ void testTorRouting() {
 			assert(status.reused);
 			assert(!status.started);
 			assert(!manager.running());
+		}
+		{
+			MiniTcpServer plain([](int fd) {
+				char byte = 0;
+				(void)::recv(fd, &byte, 1, 0);
+			});
+			Config non_socks;
+			non_socks.tor_enabled = true;
+			non_socks.tor_proxy_host = "127.0.0.1";
+			non_socks.tor_proxy_port = plain.port();
+			non_socks.tor_bridge_mode = "off";
+			TorManager manager;
+			TorStatus status = manager.ensureRunning(non_socks);
+			assert(!status.ok);
+			assert(status.error.find("not a SOCKS5 proxy") != std::string::npos);
 		}
 		{
 			std::string dir = base + "/downloads";
@@ -2513,6 +2551,10 @@ void testPersistence() {
 			    << "tor_proxy_port=70000\n"
 			    << "tor_bridge_mode=meek\n"
 			    << "theme=neon\n"
+			    << "link_color=rainbow\n"
+			    << "fragment_color=bright_cyan\n"
+			    << "status_bg=white\n"
+			    << "show_logo=maybe\n"
 			    << "enable_ftp=maybe\n"
 			    << "enable_sftp=maybe\n"
 			    << "enable_gopher=maybe\n"
@@ -2547,6 +2589,10 @@ void testPersistence() {
 		       invalid_config.protocols.directory_listing &&
 		       invalid_config.protocols.show_hidden_files);
 		assert(invalid_config.theme == "default");
+		assert(invalid_config.link_color.empty());
+		assert(invalid_config.fragment_color == "bright_cyan");
+		assert(invalid_config.status_bg == "white");
+		assert(invalid_config.show_logo);
 		assert(invalid_config.underline_links);
 		assert(invalid_config.status_hints);
 		assert(invalid_config.tab_width == 4);
@@ -2571,7 +2617,20 @@ void testPersistence() {
 		assert(valid_theme("green"));
 		assert(valid_theme("amber"));
 		assert(valid_theme("ocean"));
+		assert(valid_theme("nord"));
+		assert(valid_theme("gruvbox"));
+		assert(valid_theme("solarized"));
+		assert(valid_theme("dracula"));
+		assert(valid_theme("rose-pine"));
+		assert(valid_theme("tokyo"));
+		assert(valid_theme("catppuccin"));
+		assert(valid_theme("matrix"));
 		assert(!valid_theme("neon"));
+		assert(valid_color(""));
+		assert(valid_color("red"));
+		assert(valid_color("bright_cyan"));
+		assert(!valid_color("orange"));
+		assert(!valid_color("196"));
 
 		{
 			std::ofstream out(cfg_path);
@@ -2597,6 +2656,15 @@ void testPersistence() {
 			    << "directory_listing=off\n"
 			    << "show_hidden_files=false\n"
 			    << "theme=amber\n"
+			    << "link_color=bright_cyan\n"
+			    << "fragment_color=red\n"
+			    << "control_color=green\n"
+			    << "accent_color=yellow\n"
+			    << "selection_fg=black\n"
+			    << "selection_bg=bright_white\n"
+			    << "status_fg=black\n"
+			    << "status_bg=bright_cyan\n"
+			    << "show_logo=off\n"
 			    << "underline_links=off\n"
 			    << "status_hints=false\n"
 			    << "tab_width=8\n"
@@ -2622,6 +2690,15 @@ void testPersistence() {
 		       !loaded_new.protocols.directory_listing &&
 		       !loaded_new.protocols.show_hidden_files);
 		assert(loaded_new.theme == "amber");
+		assert(loaded_new.link_color == "bright_cyan");
+		assert(loaded_new.fragment_color == "red");
+		assert(loaded_new.control_color == "green");
+		assert(loaded_new.accent_color == "yellow");
+		assert(loaded_new.selection_fg == "black");
+		assert(loaded_new.selection_bg == "bright_white");
+		assert(loaded_new.status_fg == "black");
+		assert(loaded_new.status_bg == "bright_cyan");
+		assert(!loaded_new.show_logo);
 		assert(!loaded_new.underline_links);
 		assert(!loaded_new.status_hints);
 		assert(loaded_new.tab_width == 8);
@@ -2659,6 +2736,9 @@ void testPersistence() {
 		assert(full_saved.find("directory_listing=0\n") != std::string::npos);
 		assert(full_saved.find("show_hidden_files=1\n") != std::string::npos);
 		assert(full_saved.find("theme=ocean\n") != std::string::npos);
+		assert(full_saved.find("link_color=bright_cyan\n") != std::string::npos);
+		assert(full_saved.find("status_bg=bright_cyan\n") != std::string::npos);
+		assert(full_saved.find("show_logo=0\n") != std::string::npos);
 		assert(full_saved.find("underline_links=0\n") != std::string::npos);
 		assert(full_saved.find("status_hints=0\n") != std::string::npos);
 		assert(full_saved.find("tab_width=8\n") != std::string::npos);

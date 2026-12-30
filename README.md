@@ -49,7 +49,7 @@ TUI and as a plain pipeline-friendly text browser and extractor.
   required
 - **Session cookies** handled by a persistent libcurl handle
 - **HTTP protocol selection** in settings: auto, HTTP/0.9, 1.0, 1.1, 2 (TCP), and 3 (UDP/QUIC)
-- **Visual customization** in settings: themes (`default`, `mono`, `green`, `amber`, `ocean`), link underlines, status-bar hints, tab width, and centered page width
+- **Visual customization** in settings: 13 built-in themes (`default`, `mono`, `green`, `amber`, `ocean`, `nord`, `gruvbox`, `solarized`, `dracula`, `rose-pine`, `tokyo`, `catppuccin`, `matrix`), per-element color overrides for links, fragments, controls, accents, selection, and status bar, start-screen logo toggle, link underlines, status-bar hints, tab width, and centered page width
 - **Network customization** in settings: connect/transfer timeouts, redirect limit, response-size cap, custom User-Agent, and opt-in private-network access
 - **Protocol controls** in settings: independently enable/disable FTP(S), SFTP/SCP, Gopher(S), Gemini, Spartan, Finger, `file://`, and SMB; toggle directory listings and hidden files in local/SMB listings
 - **UTF-8 and wide-character TUI** with display-width-aware wrapping and terminal resize handling
@@ -71,7 +71,7 @@ TUI and as a plain pipeline-friendly text browser and extractor.
 - HTTP requests treat any final non-2xx status (for example 404 or 500) as an error, including after redirects; downloads also report HTTP status failures.
 - SSRF protection rejects non-global destination addresses (loopback, private, link-local/metadata, CGNAT, multicast, IPv4-mapped, and similar IPv6 ranges) before a socket is opened, for page loads, redirects, and downloads across libcurl and native protocols. Local/private addresses are blocked by default; `allow_private_addresses=1` is an explicit opt-in for local network browsing. SMB pre-resolves all host addresses and checks them before libsmbclient connects (see limitations in `ARCHITECTURE.md`).
 - Each non-HTTP(S) protocol family can be disabled in settings; disabled schemes fail with `protocol disabled: <scheme>` for page loads and downloads before any network or filesystem access. Disabling a family also removes its libcurl schemes from the transport allowlist.
-- **Tor routing**: `.onion` and `tor://` URLs require Tor to be enabled and support only HTTP(S); `tor://` is rewritten to `http://` for transport. When Tor is enabled, all HTTP(S) page loads and downloads use `socks5h://tor_proxy_host:tor_proxy_port` with remote DNS. The SSRF socket guard still blocks non-public destinations by default; loopback is permitted only for the configured Tor SOCKS proxy connection while Tor routing is active. Managed `tor` starts only for local listener hosts (wildcard `0.0.0.0`/`::` hosts are rejected), writes `ClientOnly 1` plus obfs4 transport/bridge lines to `torrc`, and stops its child process on disable or exit; an already listening SOCKS proxy is reused and left running. Auto bridge discovery uses fixed HTTPS-only endpoints with redirect restrictions, redirect/timeout limits, and a 1 MiB response cap; manual bridges are validated (`Bridge obfs4 <host:port> <40-hex fingerprint> cert=...`, with optional `Bridge ` prefix). Missing `tor`/`obfs4proxy` errors include an install hint based on `/etc/os-release`.
+- **Tor routing**: `.onion` and `tor://` URLs require Tor to be enabled and support only HTTP(S); `tor://` is rewritten to `http://` for transport. When Tor is enabled, all HTTP(S) page loads and downloads use `socks5h://tor_proxy_host:tor_proxy_port` with remote DNS. The SSRF socket guard still blocks non-public destinations by default; loopback is permitted only for the configured Tor SOCKS proxy connection while Tor routing is active. Managed `tor` starts only for local listener hosts (wildcard `0.0.0.0`/`::` hosts are rejected), writes `ClientOnly 1` plus obfs4 transport/bridge lines to `torrc`, and stops its child process on disable or exit; an already listening SOCKS5 proxy is reused and left running (an open non-SOCKS5 port is rejected with an explicit error). Auto bridge discovery uses fixed HTTPS-only endpoints with redirect restrictions, redirect/timeout limits, and a 1 MiB response cap, extracts both raw bridge lines and bridge objects, and falls back to configured manual bridges if discovery fails. Manual bridges are validated (`Bridge obfs4 <host:port> <40-hex fingerprint> cert=...`, with optional `Bridge ` prefix). Missing `tor`/`obfs4proxy` errors include an install hint based on `/etc/os-release`.
 - `file://` accepts only local hosts (`file:///path` or `file://localhost/path`), rejects userinfo and ports, and reads only regular files or directory listings. Directory URLs cannot be downloaded as files. `directory_listing=0` rejects `file://`/SMB directories and leaves FTP listings as plain text; `show_hidden_files=0` hides dot-prefixed entries in `file://` and SMB listings.
 - Native downloads use an idle transfer timeout while curl downloads keep the low-speed timeout; both finish through a unique temporary file and atomic rename. `smb://` requires a build with `BARE_HAVE_SMB`/libsmbclient and otherwise reports that SMB support is unavailable.
 - Page fetches default to a 30 s total timeout and 10 s connect timeout; downloads allow large files but default to aborting after 30 s below 1 byte/sec. Both are configurable with `connect_timeout` and `transfer_timeout`.
@@ -90,7 +90,7 @@ TUI and as a plain pipeline-friendly text browser and extractor.
 | --- | --- |
 | Language | C++20 |
 | Source files | 27 `.cpp` modules + 24 `.h` headers (plus `tests/regression.cpp`) |
-| Code size | ~9,600 lines of source (excluding tests) |
+| Code size | ~10,200 lines of source (excluding tests) |
 | Parser | Lexbor HTML5 |
 | Networking | libcurl (HTTP/2, HTTP/3, FTP(S), SFTP/SCP, Gopher(S), SOCKS5h), OpenSSL, optional libsmbclient; ICU (ucnv) and uchardet for charset conversion/detection |
 | Tor runtime (optional) | `tor` + `obfs4proxy` for managed Tor/obfs4 routing; auto bridges via Tor Project Moat |
@@ -150,7 +150,7 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-The regression test suite spins up local loopback servers to verify HTTP status handling, SSRF blocking, timeouts, response-size limits, redirect limits, custom User-Agent propagation, POST headers/bodies, download cleanup, config parsing/saving, layout tabbing/wrapping, plus parser/form/URL/persistence coverage. Protocol fixtures cover TLS-verified Gemini (redirects, input prompts, certificate rejection, binary and slow-download handling), Spartan, Finger, Gopher, FTP, local `file://` files/directories, native download cleanup, and `smb://` preflight/optional-build behavior. Tor fixtures use a local fake SOCKS5 server to verify `.onion` and `tor://` page/download routing, disabled-Tor errors, bridge-line normalization, `torrc` generation, listener reuse, and missing-binary install hints without needing Tor network access; live Tor bootstrap/obfs4 connectivity still requires network access to the Tor network.
+The regression test suite spins up local loopback servers to verify HTTP status handling, SSRF blocking, timeouts, response-size limits, redirect limits, custom User-Agent propagation, POST headers/bodies, download cleanup, config parsing/saving, layout tabbing/wrapping, plus parser/form/URL/persistence coverage. Protocol fixtures cover TLS-verified Gemini (redirects, input prompts, certificate rejection, binary and slow-download handling), Spartan, Finger, Gopher, FTP, local `file://` files/directories, native download cleanup, and `smb://` preflight/optional-build behavior. Tor fixtures use local fake SOCKS5 and plain TCP servers to verify `.onion` and `tor://` page/download routing, disabled-Tor errors, bridge-line normalization, Moat JSON bridge parsing, `torrc` generation, SOCKS5 listener reuse and non-SOCKS port rejection, and missing-binary install hints without needing Tor network access; visual settings parsing/persistence is covered by regression tests and PTY checks. Live Tor bootstrap/obfs4 connectivity still requires network access to the Tor network.
 
 For a local test build without installing:
 
@@ -252,7 +252,7 @@ Tor sub-settings are hidden while `Enable Tor` is off. In the Tor tab, toggling 
 - **obfs4 bridges** — `off (direct Tor)` connects directly without bridges and does not require `obfs4proxy`; `auto (fetch obfs4)` fetches bridges from Tor Project Moat (`https://bridges.torproject.org/moat/circumvention/request`) and caches them in `$XDG_CONFIG_HOME/bare/tor/auto-bridges`; `manual (custom obfs4)` uses the lines entered below (`tor_bridge_mode`, default `auto`)
 - **Manual bridges** — visible only in `manual` mode; multi-line field for one or more `obfs4 <host:port> <40-hex fingerprint> cert=...` lines (the `Bridge ` prefix is optional; blank/`#` lines are ignored). Values are normalized and validated on save (`tor_manual_bridges`). Press `Enter` for a new line, `Ctrl-S` to save, and `Ctrl-U` to clear.
 
-When `Enable Tor` is on and the configured proxy host is local, `bare` starts `tor -f $XDG_CONFIG_HOME/bare/tor/torrc` on demand (using `obfs4proxy` only in `auto`/`manual` bridge modes; `off` generates `UseBridges 0`), reuses an already listening SOCKS port, restarts when Tor settings change, and stops the managed process when Tor is disabled or the browser exits. The generated `torrc`, Tor data directory, log, and auto-bridge cache live under `$XDG_CONFIG_HOME/bare/tor/`. Missing `tor` or `obfs4proxy` binaries produce an install hint based on `/etc/os-release`. If auto bridge discovery fails (for example while offline), configure manual bridges or place cached bridge lines in `$XDG_CONFIG_HOME/bare/tor/auto-bridges`. Managed startup waits for both the SOCKS listener and `Bootstrapped 100%` in the Tor log (up to 60 seconds, with the log tail on failure), so the first page load does not race bootstrapping. The managed Tor child is also stopped by the kernel if `bare` exits unexpectedly.
+When `Enable Tor` is on and the configured proxy host is local, `bare` starts `tor -f $XDG_CONFIG_HOME/bare/tor/torrc` on demand (using `obfs4proxy` only in `auto`/`manual` bridge modes; `off` generates `UseBridges 0`), reuses an already listening SOCKS port, restarts when Tor settings change, and stops the managed process when Tor is disabled or the browser exits. The generated `torrc`, Tor data directory, log, and auto-bridge cache live under `$XDG_CONFIG_HOME/bare/tor/`. Missing `tor` or `obfs4proxy` binaries produce an install hint based on `/etc/os-release`. If auto bridge discovery fails (for example while offline) and manual bridges are configured, `bare` falls back to those manual bridges; otherwise configure manual bridges or place cached bridge lines in `$XDG_CONFIG_HOME/bare/tor/auto-bridges`. Managed startup waits for both the SOCKS listener and `Bootstrapped 100%` in the Tor log (up to 60 seconds, with the log tail on failure), so the first page load does not race bootstrapping. The managed Tor child is also stopped by the kernel if `bare` exits unexpectedly.
 
 **Protocols**
 
@@ -274,9 +274,17 @@ When `Enable Tor` is on and the configured proxy host is local, `bare` starts `t
 
 **Display**
 
-- **Theme** — `default`, `mono` (no colors), `green`, `amber`, or `ocean`
-- **Underline links** — toggle link underlines
-- **Status hints** — toggle the keybinding hint text in the status bar
+- **Theme** — `default`, `mono` (no colors), `green`, `amber`, `ocean`, `nord`, `gruvbox`, `solarized`, `dracula`, `rose-pine`, `tokyo`, `catppuccin`, or `matrix` (`theme`). Themes use 256-color palettes when available and fall back to the 8-color palette; `mono` disables colors
+- **Link color** — override normal link color (`link_color`)
+- **Fragment color** — override `#fragment` link color (`fragment_color`)
+- **Control color** — override form-control text color (`control_color`)
+- **Accent color** — override the start-screen logo and settings/dialog accent text such as panel titles, tabs, labels, and hints (`accent_color`)
+- **Selection fg / Selection bg** — override selected item and active-field foreground/background (`selection_fg`, `selection_bg`)
+- **Status fg / Status bg** — override status bar, headers, footers, and prompt colors (`status_fg`, `status_bg`)
+- Color overrides accept `(theme)` (empty = use theme palette), `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, or any `bright_*` variant; on 8-color terminals bright colors map to the base palette
+- **Underline links** — toggle link underlines (`underline_links`)
+- **Status hints** — toggle the keybinding hint text in the status bar (`status_hints`)
+- **Start logo** — show or hide the ASCII logo on the start screen (`show_logo`)
 - **Tab width** — tab display width, 1–16 spaces (default 4)
 - **Page width** — maximum content width in columns, 0–1000, or `0` for full terminal width; narrower pages are centered
 

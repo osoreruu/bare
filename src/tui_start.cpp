@@ -25,22 +25,24 @@ std::string Tui::startScreen(const std::string &initial) {
 		const int height = LINES;
 		const int width = COLS;
 
-		int logo_y = std::max(1, height / 2 - 7);
+		int logo_y = std::max(1, height / 2 - (show_logo_ ? 7 : 3));
 		int logo_x = std::max(0, (width - logo_width) / 2);
-		for (int row = 0; row < logo_height; ++row) {
-			if (has_colors_) {
-				attron(COLOR_PAIR(1));
-			}
-			attron(A_BOLD);
-			mvaddnstr(logo_y + row, logo_x, logo[row], std::max(0, width - logo_x));
-			attroff(A_BOLD);
-			if (has_colors_) {
-				attroff(COLOR_PAIR(1));
+		if (show_logo_) {
+			for (int row = 0; row < logo_height; ++row) {
+				if (has_colors_) {
+					attron(COLOR_PAIR(4));
+				}
+				attron(A_BOLD);
+				mvaddnstr(logo_y + row, logo_x, logo[row], std::max(0, width - logo_x));
+				attroff(A_BOLD);
+				if (has_colors_) {
+					attroff(COLOR_PAIR(4));
+				}
 			}
 		}
 
 		const std::string subtitle = "terminal web browser";
-		int subtitle_y = logo_y + logo_height + 1;
+		int subtitle_y = show_logo_ ? logo_y + logo_height + 1 : logo_y;
 		int subtitle_x = std::max(0, (width - displayWidth(subtitle)) / 2);
 		if (subtitle_y < height - 4) {
 			attron(A_DIM);
@@ -57,16 +59,24 @@ std::string Tui::startScreen(const std::string &initial) {
 			field_y = std::max(0, height - 3);
 		}
 
-		attron(A_REVERSE);
+		if (has_colors_) {
+			attron(COLOR_PAIR(6));
+		} else {
+			attron(A_REVERSE);
+		}
 		mvhline(field_y, field_x, ' ', field_width);
 		mvaddnstr(field_y, field_x + 1, label.c_str(), std::max(0, field_width - 2));
-		attroff(A_REVERSE);
 
 		int input_width = std::max(1, field_width - label_width - 2);
 		int visible_width = 0;
 		std::string visible = tailToWidth(input, input_width, visible_width);
 		mvaddnstr(field_y, field_x + 1 + label_width, visible.c_str(),
 		          static_cast<int>(visible.size()));
+		if (has_colors_) {
+			attroff(COLOR_PAIR(6));
+		} else {
+			attroff(A_REVERSE);
+		}
 
 		const std::string hint = "Enter - open   |   Esc - quit";
 		int hint_x = std::max(0, (width - displayWidth(hint)) / 2);

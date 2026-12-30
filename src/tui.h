@@ -35,12 +35,14 @@ public:
 	TuiAction show(Document &doc, const std::string &url, const std::string &fragment,
 	               Bookmarks &bookmarks, History &history, Config &config);
 	void notify(const std::string &message);
-	void applyTheme(const std::string &theme);
+	bool colorsEnabled() const { return has_colors_; }
+	void applyTheme(const Config &config);
 
 private:
 	bool configScreen(Config &config);
 
 	bool color_capable_ = false;
 	bool has_colors_ = false;
+	bool show_logo_ = true;
 	std::string notice_;
 };

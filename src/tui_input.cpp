@@ -15,24 +15,31 @@ static std::string maskedValue(const std::string &buffer) {
 }
 
 std::string tuiPromptInput(const std::string &label, std::string buffer, bool *cancelled,
-                           bool mask) {
+                           bool mask, bool hasColors) {
 	if (cancelled != nullptr) {
 		*cancelled = false;
 	}
 	curs_set(1);
 	while (true) {
-		move(LINES - 1, 0);
-		clrtoeol();
-		attron(A_REVERSE);
+		if (hasColors) {
+			attron(COLOR_PAIR(6));
+		} else {
+			attron(A_REVERSE);
+		}
+		mvhline(LINES - 1, 0, ' ', COLS);
 		std::string shown_label = tui_detail::truncateToWidth(label, std::max(0, COLS - 1));
 		mvaddnstr(LINES - 1, 0, shown_label.c_str(), static_cast<int>(shown_label.size()));
-		attroff(A_REVERSE);
 		int label_width = tui_detail::displayWidth(shown_label);
 		int available = std::max(1, COLS - label_width - 1);
 		int used_width = 0;
 		std::string display = mask ? maskedValue(buffer) : buffer;
 		std::string visible = tui_detail::tailToWidth(display, available, used_width);
 		mvaddnstr(LINES - 1, label_width, visible.c_str(), static_cast<int>(visible.size()));
+		if (hasColors) {
+			attroff(COLOR_PAIR(6));
+		} else {
+			attroff(A_REVERSE);
+		}
 		move(LINES - 1, std::min(std::max(0, COLS - 1), label_width + used_width));
 		refresh();
 

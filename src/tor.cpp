@@ -21,6 +21,7 @@
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
@@ -170,9 +171,9 @@ std::string find_in_path(const std::string &name) {
 	return {};
 }
 
-bool proxy_port_open(const std::string &host, int port) {
+int connect_tcp(const std::string &host, int port, int timeout_ms) {
 	if (!valid_host(host) || port <= 0 || port > 65535) {
-		return false;
+		return -1;
 	}
 	std::string connect_host = host;
 	if (!connect_host.empty() && connect_host.front() == '[' &&
@@ -190,10 +191,10 @@ bool proxy_port_open(const std::string &host, int port) {
 	struct addrinfo *addresses = nullptr;
 	std::string service = std::to_string(port);
 	if (::getaddrinfo(connect_host.c_str(), service.c_str(), &hints, &addresses) != 0) {
-		return false;
+		return -1;
 	}
-	bool open = false;
-	for (struct addrinfo *address = addresses; address != nullptr && !open;
+	int connected_fd = -1;
+	for (struct addrinfo *address = addresses; address != nullptr && connected_fd < 0;
 	     address = address->ai_next) {
 		int fd = ::socket(address->ai_family, address->ai_socktype, address->ai_protocol);
 		if (fd < 0) {
@@ -203,12 +204,13 @@ bool proxy_port_open(const std::string &host, int port) {
 		if (flags >= 0) {
 			(void)::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 		}
+		bool open = false;
 		int result = ::connect(fd, address->ai_addr, address->ai_addrlen);
 		if (result == 0) {
 			open = true;
 		} else if (errno == EINPROGRESS) {
 			struct pollfd pfd{fd, POLLOUT, 0};
-			if (::poll(&pfd, 1, 200) > 0) {
+			if (::poll(&pfd, 1, timeout_ms) > 0) {
 				int error = 0;
 				socklen_t length = sizeof(error);
 				if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) == 0 &&
@@ -217,10 +219,47 @@ bool proxy_port_open(const std::string &host, int port) {
 				}
 			}
 		}
-		::close(fd);
+		if (open) {
+			connected_fd = fd;
+		} else {
+			::close(fd);
+		}
 	}
 	::freeaddrinfo(addresses);
-	return open;
+	return connected_fd;
+}
+
+bool proxy_port_open(const std::string &host, int port) {
+	int fd = connect_tcp(host, port, 200);
+	if (fd < 0) {
+		return false;
+	}
+	::close(fd);
+	return true;
+}
+
+bool socks5_proxy_ready(const std::string &host, int port) {
+	int fd = connect_tcp(host, port, 500);
+	if (fd < 0) {
+		return false;
+	}
+	int flags = ::fcntl(fd, F_GETFL, 0);
+	if (flags >= 0) {
+		(void)::fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
+	}
+	struct timeval timeout{0, 500000};
+	::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+	::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+	const unsigned char greeting[3] = {5, 1, 0};
+	bool ok = false;
+	if (::send(fd, greeting, sizeof(greeting), 0) == static_cast<ssize_t>(sizeof(greeting))) {
+		unsigned char reply[2] = {0, 0};
+		if (::recv(fd, reply, sizeof(reply), 0) == static_cast<ssize_t>(sizeof(reply))) {
+			ok = reply[0] == 5 && reply[1] == 0;
+		}
+	}
+	::close(fd);
+	return ok;
 }
 
 std::streamoff log_size(const std::string &path) {
@@ -237,10 +276,11 @@ bool log_contains_since(const std::string &path, std::streamoff offset,
 	}
 	input.seekg(0, std::ios::end);
 	std::streamoff end = input.tellg();
-	if (end <= offset) {
+	std::streamoff effective_offset = end < offset ? 0 : offset;
+	if (end <= effective_offset) {
 		return false;
 	}
-	std::streamoff start = std::max(offset, end - 262144);
+	std::streamoff start = std::max(effective_offset, end - 262144);
 	input.seekg(start, std::ios::beg);
 	std::string data((std::istreambuf_iterator<char>(input)),
 	                 std::istreambuf_iterator<char>());
@@ -404,6 +444,157 @@ std::string moat_post(const char *url, const std::string &body, std::string &err
 	return buffer.data;
 }
 
+std::string json_unescape_string(const std::string &value) {
+	std::string result;
+	for (size_t i = 0; i < value.size(); ++i) {
+		char c = value[i];
+		if (c != '\\' || i + 1 >= value.size()) {
+			result.push_back(c);
+			continue;
+		}
+		char next = value[++i];
+		switch (next) {
+		case 'n': result.push_back('\n'); break;
+		case 'r': result.push_back('\r'); break;
+		case 't': result.push_back('\t'); break;
+		case '"': result.push_back('"'); break;
+		case '\\': result.push_back('\\'); break;
+		case '/': result.push_back('/'); break;
+		default: result.push_back(next); break;
+		}
+	}
+	return result;
+}
+
+bool json_field_string(const std::string &object, const std::string &key,
+                       std::string &value) {
+	std::string needle = "\"" + key + "\"";
+	size_t pos = object.find(needle);
+	if (pos == std::string::npos) {
+		return false;
+	}
+	pos += needle.size();
+	while (pos < object.size() && std::isspace(static_cast<unsigned char>(object[pos]))) {
+		++pos;
+	}
+	if (pos >= object.size() || object[pos] != ':') {
+		return false;
+	}
+	++pos;
+	while (pos < object.size() && std::isspace(static_cast<unsigned char>(object[pos]))) {
+		++pos;
+	}
+	if (pos >= object.size() || object[pos] != '"') {
+		return false;
+	}
+	++pos;
+	std::string raw;
+	bool escaped = false;
+	for (; pos < object.size(); ++pos) {
+		char c = object[pos];
+		if (escaped) {
+			raw.push_back('\\');
+			raw.push_back(c);
+			escaped = false;
+		} else if (c == '\\') {
+			escaped = true;
+		} else if (c == '"') {
+			value = json_unescape_string(raw);
+			return true;
+		} else {
+			raw.push_back(c);
+		}
+	}
+	return false;
+}
+
+bool json_field_int(const std::string &object, const std::string &key, int &value) {
+	std::string needle = "\"" + key + "\"";
+	size_t pos = object.find(needle);
+	if (pos == std::string::npos) {
+		return false;
+	}
+	pos += needle.size();
+	while (pos < object.size() && std::isspace(static_cast<unsigned char>(object[pos]))) {
+		++pos;
+	}
+	if (pos >= object.size() || object[pos] != ':') {
+		return false;
+	}
+	++pos;
+	while (pos < object.size() && std::isspace(static_cast<unsigned char>(object[pos]))) {
+		++pos;
+	}
+	if (pos < object.size() && object[pos] == '"') {
+		std::string text;
+		if (!json_field_string(object, key, text)) {
+			return false;
+		}
+		try {
+			size_t used = 0;
+			int parsed = std::stoi(text, &used);
+			if (used != text.size()) {
+				return false;
+			}
+			value = parsed;
+			return true;
+		} catch (...) {
+			return false;
+		}
+	}
+	size_t end = pos;
+	if (end < object.size() && (object[end] == '-' || object[end] == '+')) {
+		++end;
+	}
+	while (end < object.size() &&
+	       std::isdigit(static_cast<unsigned char>(object[end]))) {
+		++end;
+	}
+	if (end == pos) {
+		return false;
+	}
+	try {
+		value = std::stoi(object.substr(pos, end - pos));
+		return true;
+	} catch (...) {
+		return false;
+	}
+}
+
+void collect_moat_bridge_object(const std::string &object,
+                                std::vector<std::string> &lines) {
+	std::string type;
+	std::string address;
+	std::string fingerprint;
+	std::string cert;
+	int port = 0;
+	if (!json_field_string(object, "type", type) || lower(type) != "obfs4" ||
+	    !json_field_string(object, "address", address) ||
+	    !json_field_string(object, "fingerprint", fingerprint) ||
+	    !json_field_string(object, "cert", cert) ||
+	    !json_field_int(object, "port", port)) {
+		return;
+	}
+	if (port <= 0 || port > 65535 || address.find(':') != std::string::npos) {
+		return;
+	}
+	if (cert.rfind("cert=", 0) == 0) {
+		cert = cert.substr(5);
+	}
+	if (cert.empty()) {
+		return;
+	}
+	std::string line = "Bridge obfs4 " + address + ":" + std::to_string(port) + " " +
+		fingerprint + " cert=" + cert;
+	int iat_mode = -1;
+	if (json_field_int(object, "iat-mode", iat_mode) && iat_mode >= 0) {
+		line += " iat-mode=" + std::to_string(iat_mode);
+	}
+	if (std::find(lines.begin(), lines.end(), line) == lines.end()) {
+		lines.push_back(line);
+	}
+}
+
 std::string fetch_auto_bridges(std::string &error) {
 	const char *url = "https://bridges.torproject.org/moat/circumvention/request";
 	const char *body =
@@ -415,38 +606,7 @@ std::string fetch_auto_bridges(std::string &error) {
 		error = request_error;
 		return {};
 	}
-	std::string raw;
-	for (const std::string &value : extract_json_strings(response)) {
-		std::string candidate = trim(value);
-		if (candidate.rfind("obfs4 ", 0) == 0 ||
-		    candidate.rfind("Bridge obfs4 ", 0) == 0) {
-			raw += candidate;
-			raw.push_back('\n');
-		} else if (candidate.find("obfs4 ") != std::string::npos &&
-		           candidate.find('\n') != std::string::npos) {
-			std::istringstream lines(candidate);
-			std::string line;
-			while (std::getline(lines, line)) {
-				line = trim(line);
-				if (line.rfind("obfs4 ", 0) == 0 ||
-				    line.rfind("Bridge obfs4 ", 0) == 0) {
-					raw += line;
-					raw.push_back('\n');
-				}
-			}
-		}
-	}
-	std::string normalize_error;
-	std::string normalized = normalize_bridge_lines(raw, normalize_error);
-	if (!normalize_error.empty()) {
-		error = normalize_error;
-		return {};
-	}
-	if (normalized.empty()) {
-		error = "no obfs4 bridges in response";
-		return {};
-	}
-	return normalized;
+	return parse_moat_bridges(response, error);
 }
 
 } // namespace
@@ -588,6 +748,66 @@ std::string normalize_bridge_lines(const std::string &raw, std::string &error) {
 	return normalized;
 }
 
+std::string parse_moat_bridges(const std::string &response, std::string &error) {
+	error.clear();
+	std::vector<std::string> lines;
+	auto add_bridge_text = [&](const std::string &value) {
+		std::istringstream input(value);
+		std::string line;
+		while (std::getline(input, line)) {
+			line = trim(line);
+			if (line.rfind("obfs4 ", 0) == 0 ||
+			    line.rfind("Bridge obfs4 ", 0) == 0) {
+				if (std::find(lines.begin(), lines.end(), line) == lines.end()) {
+					lines.push_back(line);
+				}
+			}
+		}
+	};
+	for (const std::string &value : extract_json_strings(response)) {
+		add_bridge_text(value);
+	}
+	std::vector<size_t> stack;
+	bool in_string = false;
+	bool escaped = false;
+	for (size_t i = 0; i < response.size(); ++i) {
+		char c = response[i];
+		if (in_string) {
+			if (escaped) {
+				escaped = false;
+			} else if (c == '\\') {
+				escaped = true;
+			} else if (c == '"') {
+				in_string = false;
+			}
+			continue;
+		}
+		if (c == '"') {
+			in_string = true;
+		} else if (c == '{') {
+			stack.push_back(i);
+		} else if (c == '}' && !stack.empty()) {
+			size_t start = stack.back();
+			stack.pop_back();
+			if (i - start <= 8192) {
+				collect_moat_bridge_object(response.substr(start, i - start + 1), lines);
+			}
+		}
+	}
+	if (lines.empty()) {
+		error = "no obfs4 bridges in response";
+		return {};
+	}
+	std::string raw;
+	for (const std::string &line : lines) {
+		if (!raw.empty()) {
+			raw.push_back('\n');
+		}
+		raw += line;
+	}
+	return normalize_bridge_lines(raw, error);
+}
+
 std::string generate_torrc(const Config &config, const std::string &bridge_lines,
                            const std::string &obfs4proxy_path,
                            const std::string &data_dir, const std::string &log_path,
@@ -725,6 +945,11 @@ TorStatus TorManager::ensureRunning(const Config &config) {
 		}
 	}
 	if (pid_ <= 0 && proxy_port_open(proxy_host, config.tor_proxy_port)) {
+		if (!socks5_proxy_ready(proxy_host, config.tor_proxy_port)) {
+			status.error = "port " + std::to_string(config.tor_proxy_port) +
+				" is open but is not a SOCKS5 proxy";
+			return status;
+		}
 		status.ok = true;
 		status.reused = true;
 		return status;
@@ -759,16 +984,26 @@ TorStatus TorManager::ensureRunning(const Config &config) {
 	} else {
 		if (!file_contains_bridge(cache_path, bridges)) {
 			std::string fetch_error;
-			bridges = fetch_auto_bridges(fetch_error);
+			std::string fetched = fetch_auto_bridges(fetch_error);
+			if (!fetched.empty()) {
+				bridges = fetched;
+				std::string write_error;
+				if (!write_file_atomic(cache_path, bridges + "\n", &write_error)) {
+					status.error = "failed to cache Tor bridges: " + write_error;
+					return status;
+				}
+			} else if (!config.tor_manual_bridges.empty()) {
+				std::string manual_error;
+				std::string manual =
+					normalize_bridge_lines(config.tor_manual_bridges, manual_error);
+				if (manual_error.empty() && !manual.empty()) {
+					bridges = std::move(manual);
+				}
+			}
 			if (bridges.empty()) {
 				status.error = "Tor auto bridge discovery failed: " + fetch_error +
 					"; add Bridge obfs4 lines in Settings > Tor > Manual or in " +
 					cache_path;
-				return status;
-			}
-			std::string write_error;
-			if (!write_file_atomic(cache_path, bridges + "\n", &write_error)) {
-				status.error = "failed to cache Tor bridges: " + write_error;
 				return status;
 			}
 		}

@@ -33,11 +33,19 @@ std::string tuiBrowseList(const std::string &title,
 		item_top = std::max(0, item_top);
 
 		erase();
-		attron(A_REVERSE);
+		if (hasColors) {
+			attron(COLOR_PAIR(6));
+		} else {
+			attron(A_REVERSE);
+		}
 		std::string header = tui_detail::truncateToWidth(
 			" " + title + " ", std::max(0, width - 1));
 		mvaddnstr(0, 0, header.c_str(), static_cast<int>(header.size()));
-		attroff(A_REVERSE);
+		if (hasColors) {
+			attroff(COLOR_PAIR(6));
+		} else {
+			attroff(A_REVERSE);
+		}
 
 		for (int row = 0; row < rows; ++row) {
 			int index = item_top + row;
@@ -65,13 +73,21 @@ std::string tuiBrowseList(const std::string &title,
 
 		move(height - 1, 0);
 		clrtoeol();
-		attron(A_REVERSE);
+		if (hasColors) {
+			attron(COLOR_PAIR(6));
+		} else {
+			attron(A_REVERSE);
+		}
 		std::string footer = error.empty()
 			? std::string(" Enter open | d delete | Esc cancel ")
 			: (" " + error + " ");
 		std::string hint = tui_detail::truncateToWidth(footer, std::max(0, width - 1));
 		mvaddnstr(height - 1, 0, hint.c_str(), static_cast<int>(hint.size()));
-		attroff(A_REVERSE);
+		if (hasColors) {
+			attroff(COLOR_PAIR(6));
+		} else {
+			attroff(A_REVERSE);
+		}
 		refresh();
 
 		wint_t ch = 0;
@@ -158,11 +174,19 @@ bool tuiMultiSelect(const std::string &title,
 		item_top = std::max(0, item_top);
 
 		erase();
-		attron(A_REVERSE);
+		if (hasColors) {
+			attron(COLOR_PAIR(6));
+		} else {
+			attron(A_REVERSE);
+		}
 		std::string header = tui_detail::truncateToWidth(
 			" " + title + " ", std::max(0, width - 1));
 		mvaddnstr(0, 0, header.c_str(), static_cast<int>(header.size()));
-		attroff(A_REVERSE);
+		if (hasColors) {
+			attroff(COLOR_PAIR(6));
+		} else {
+			attroff(A_REVERSE);
+		}
 
 		for (int row = 0; row < rows; ++row) {
 			int index = item_top + row;
@@ -191,11 +215,19 @@ bool tuiMultiSelect(const std::string &title,
 
 		move(height - 1, 0);
 		clrtoeol();
-		attron(A_REVERSE);
+		if (hasColors) {
+			attron(COLOR_PAIR(6));
+		} else {
+			attron(A_REVERSE);
+		}
 		std::string hint = tui_detail::truncateToWidth(
 			" Space toggle | Enter apply | Esc cancel ", std::max(0, width - 1));
 		mvaddnstr(height - 1, 0, hint.c_str(), static_cast<int>(hint.size()));
-		attroff(A_REVERSE);
+		if (hasColors) {
+			attroff(COLOR_PAIR(6));
+		} else {
+			attroff(A_REVERSE);
+		}
 		refresh();
 
 		wint_t ch = 0;

@@ -206,6 +206,15 @@ bool Tui::configScreen(Config &config) {
 		FieldSaveHistory,
 		FieldHistoryLimit,
 		FieldTheme,
+		FieldLinkColor,
+		FieldFragmentColor,
+		FieldControlColor,
+		FieldAccentColor,
+		FieldSelectionFg,
+		FieldSelectionBg,
+		FieldStatusFg,
+		FieldStatusBg,
+		FieldShowLogo,
 		FieldUnderline,
 		FieldStatusHints,
 		FieldTabWidth,
@@ -228,10 +237,22 @@ bool Tui::configScreen(Config &config) {
 		"HTTP/3 (UDP/QUIC)"
 	};
 	static const std::vector<std::string> themeKeys = {
-		"default", "mono", "green", "amber", "ocean"
+		"default", "mono", "green", "amber", "ocean", "nord", "gruvbox",
+		"solarized", "dracula", "rose-pine", "tokyo", "catppuccin", "matrix"
 	};
 	static const std::vector<std::string> themeLabels = {
-		"default", "monochrome", "green", "amber", "ocean"
+		"default", "monochrome", "green", "amber", "ocean", "nord", "gruvbox",
+		"solarized", "dracula", "rose-pine", "tokyo", "catppuccin", "matrix"
+	};
+	static const std::vector<std::string> colorKeys = {
+		"", "black", "red", "green", "yellow", "blue", "magenta", "cyan",
+		"white", "bright_black", "bright_red", "bright_green", "bright_yellow",
+		"bright_blue", "bright_magenta", "bright_cyan", "bright_white"
+	};
+	static const std::vector<std::string> colorLabels = {
+		"(theme)", "black", "red", "green", "yellow", "blue", "magenta", "cyan",
+		"white", "bright black", "bright red", "bright green", "bright yellow",
+		"bright blue", "bright magenta", "bright cyan", "bright white"
 	};
 	static const std::vector<std::string> bridgeKeys = {
 		"off", "auto", "manual"
@@ -264,6 +285,7 @@ bool Tui::configScreen(Config &config) {
 	bool show_hidden_files = config.protocols.show_hidden_files;
 	bool save_history = config.save_history;
 	std::string history_limit = std::to_string(config.history_limit);
+	bool show_logo = config.show_logo;
 	bool underline_links = config.underline_links;
 	bool status_hints = config.status_hints;
 	std::string tab_width = std::to_string(config.tab_width);
@@ -279,6 +301,14 @@ bool Tui::configScreen(Config &config) {
 	};
 	size_t version_index = findChoice(versionKeys, config.http_version);
 	size_t theme_index = findChoice(themeKeys, config.theme);
+	size_t link_color_index = findChoice(colorKeys, config.link_color);
+	size_t fragment_color_index = findChoice(colorKeys, config.fragment_color);
+	size_t control_color_index = findChoice(colorKeys, config.control_color);
+	size_t accent_color_index = findChoice(colorKeys, config.accent_color);
+	size_t selection_fg_index = findChoice(colorKeys, config.selection_fg);
+	size_t selection_bg_index = findChoice(colorKeys, config.selection_bg);
+	size_t status_fg_index = findChoice(colorKeys, config.status_fg);
+	size_t status_bg_index = findChoice(colorKeys, config.status_bg);
 	size_t bridge_index = findChoice(bridgeKeys, config.tor_bridge_mode);
 
 	auto textField = [](const char *label, FieldKind kind, int tab, std::string *text) {
@@ -350,8 +380,25 @@ bool Tui::configScreen(Config &config) {
 	                           &history_limit));
 	fields.push_back(choiceField("Theme", TabDisplay, &themeKeys, &themeLabels,
 	                             &theme_index));
+	fields.push_back(choiceField("Link color", TabDisplay, &colorKeys, &colorLabels,
+	                             &link_color_index));
+	fields.push_back(choiceField("Fragment color", TabDisplay, &colorKeys, &colorLabels,
+	                             &fragment_color_index));
+	fields.push_back(choiceField("Control color", TabDisplay, &colorKeys, &colorLabels,
+	                             &control_color_index));
+	fields.push_back(choiceField("Accent color", TabDisplay, &colorKeys, &colorLabels,
+	                             &accent_color_index));
+	fields.push_back(choiceField("Selection fg", TabDisplay, &colorKeys, &colorLabels,
+	                             &selection_fg_index));
+	fields.push_back(choiceField("Selection bg", TabDisplay, &colorKeys, &colorLabels,
+	                             &selection_bg_index));
+	fields.push_back(choiceField("Status fg", TabDisplay, &colorKeys, &colorLabels,
+	                             &status_fg_index));
+	fields.push_back(choiceField("Status bg", TabDisplay, &colorKeys, &colorLabels,
+	                             &status_bg_index));
 	fields.push_back(toggleField("Underline links", TabDisplay, &underline_links));
 	fields.push_back(toggleField("Status hints", TabDisplay, &status_hints));
+	fields.push_back(toggleField("Start logo", TabDisplay, &show_logo));
 	fields.push_back(textField("Tab width", FieldKind::Integer, TabDisplay, &tab_width));
 	fields.push_back(textField("Page width (0=auto)", FieldKind::Integer, TabDisplay,
 	                           &page_width));
@@ -511,6 +558,15 @@ bool Tui::configScreen(Config &config) {
 		updated.save_history = save_history;
 		updated.history_limit = new_history_limit;
 		updated.theme = themeKeys[theme_index];
+		updated.link_color = colorKeys[link_color_index];
+		updated.fragment_color = colorKeys[fragment_color_index];
+		updated.control_color = colorKeys[control_color_index];
+		updated.accent_color = colorKeys[accent_color_index];
+		updated.selection_fg = colorKeys[selection_fg_index];
+		updated.selection_bg = colorKeys[selection_bg_index];
+		updated.status_fg = colorKeys[status_fg_index];
+		updated.status_bg = colorKeys[status_bg_index];
+		updated.show_logo = show_logo;
 		updated.underline_links = underline_links;
 		updated.status_hints = status_hints;
 		updated.tab_width = new_tab_width;
@@ -567,11 +623,11 @@ bool Tui::configScreen(Config &config) {
 				return;
 			}
 			if (has_colors_) {
-				attron(COLOR_PAIR(1));
+				attron(COLOR_PAIR(4));
 			}
 			mvaddch(y, x, ch);
 			if (has_colors_) {
-				attroff(COLOR_PAIR(1));
+				attroff(COLOR_PAIR(4));
 			}
 		};
 
@@ -594,9 +650,9 @@ bool Tui::configScreen(Config &config) {
 			}
 		}
 
-		put(py, px + 2, " Settings ", panel_w - 4, A_BOLD, 1);
+		put(py, px + 2, " Settings ", panel_w - 4, A_BOLD, 4);
 		std::string path_line = "File: " + config.path;
-		put(py + 1, px + 2, path_line, panel_w - 4, A_DIM, 1);
+		put(py + 1, px + 2, path_line, panel_w - 4, A_DIM, 4);
 
 		const attr_t active_attr = has_colors_ ? A_BOLD : A_REVERSE;
 		int tab_x = px + 2;
@@ -609,7 +665,7 @@ bool Tui::configScreen(Config &config) {
 			}
 			put(py + 2, tab_x, label, tab_width_px,
 			    tab == active_tab ? active_attr : A_NORMAL,
-			    tab == active_tab ? 3 : 1);
+			    tab == active_tab ? 3 : 4);
 			tab_x += tab_width_px;
 		}
 
@@ -652,7 +708,8 @@ bool Tui::configScreen(Config &config) {
 			if (static_cast<int>(padded.size()) < label_w) {
 				padded.append(static_cast<size_t>(label_w - static_cast<int>(padded.size())), ' ');
 			}
-			put(row, label_x, padded, label_w, active ? active_attr : A_NORMAL, 4);
+			put(row, label_x, padded, label_w, active ? active_attr : A_NORMAL,
+			    active ? 3 : 4);
 		};
 		auto putWideValue = [&](int row, int col, const std::wstring &shown,
 		                       bool active) {
@@ -660,13 +717,13 @@ bool Tui::configScreen(Config &config) {
 				return;
 			}
 			if (has_colors_) {
-				attron(COLOR_PAIR(active ? 3 : 1));
+				attron(COLOR_PAIR(active ? 3 : 5));
 			}
 			attron(active ? active_attr : A_NORMAL);
 			mvaddnwstr(row, col, shown.c_str(), inner_w);
 			attroff(active ? active_attr : A_NORMAL);
 			if (has_colors_) {
-				attroff(COLOR_PAIR(active ? 3 : 1));
+				attroff(COLOR_PAIR(active ? 3 : 5));
 			}
 		};
 
@@ -688,7 +745,7 @@ bool Tui::configScreen(Config &config) {
 				std::string toggle = std::string(on ? "[x] " : "[ ] ") +
 					(on ? "enabled" : "disabled");
 				put(row, box_x, toggle, inner_w + 2, active ? active_attr : A_NORMAL,
-				    active ? 3 : 1);
+				    active ? 3 : 5);
 				++row;
 				continue;
 			}
@@ -700,11 +757,11 @@ bool Tui::configScreen(Config &config) {
 				    *field.choice_index < field.choice_labels->size()) {
 					choice = "< " + (*field.choice_labels)[*field.choice_index] + " >";
 				}
-				put(row, box_x, "[", 1, active ? active_attr : A_NORMAL, active ? 3 : 1);
+				put(row, box_x, "[", 1, active ? active_attr : A_NORMAL, active ? 3 : 5);
 				put(row, box_x + 1, choice, inner_w, active ? active_attr : A_NORMAL,
-				    active ? 3 : 1);
+				    active ? 3 : 5);
 				put(row, box_x + 1 + inner_w, "]", 1, active ? active_attr : A_NORMAL,
-				    active ? 3 : 1);
+				    active ? 3 : 5);
 				++row;
 				continue;
 			}
@@ -739,7 +796,7 @@ bool Tui::configScreen(Config &config) {
 						putPaddedLabel(current_row, field.label, active);
 					}
 					put(current_row, box_x, shown_index == 0 ? "[" : "|", 1,
-					    active ? active_attr : A_NORMAL, active ? 3 : 1);
+					    active ? active_attr : A_NORMAL, active ? 3 : 5);
 					const LineRange &range = lines[static_cast<size_t>(line_index)];
 					std::string line = value.substr(range.start, range.end - range.start);
 					bool line_active = active && line_index == active_line;
@@ -754,7 +811,7 @@ bool Tui::configScreen(Config &config) {
 					}
 					put(current_row, box_x + 1 + inner_w,
 					    shown_index == shown_lines - 1 ? "]" : "|", 1,
-					    active ? active_attr : A_NORMAL, active ? 3 : 1);
+					    active ? active_attr : A_NORMAL, active ? 3 : 5);
 				}
 				row += height_rows;
 				continue;
@@ -766,14 +823,14 @@ bool Tui::configScreen(Config &config) {
 				int value_cursor_col = 0;
 				std::wstring shown = visibleValue(value, inner_w,
 					active ? cursor : value.size(), active, value_cursor_col);
-				put(row, box_x, "[", 1, active ? active_attr : A_NORMAL, active ? 3 : 1);
+				put(row, box_x, "[", 1, active ? active_attr : A_NORMAL, active ? 3 : 5);
 				putWideValue(row, box_x + 1, shown, active);
 				if (active) {
 					cursor_x = box_x + 1 + value_cursor_col;
 					cursor_y = row;
 				}
 				put(row, box_x + 1 + inner_w, "]", 1, active ? active_attr : A_NORMAL,
-				    active ? 3 : 1);
+				    active ? 3 : 5);
 				++row;
 			}
 		}
@@ -785,10 +842,10 @@ bool Tui::configScreen(Config &config) {
 		int cancel_x = save_x + static_cast<int>(save_label.size()) + 3;
 		put(button_row, save_x, save_label, static_cast<int>(save_label.size()),
 		    selected == save_index ? active_attr : A_NORMAL,
-		    selected == save_index ? 3 : 1);
+		    selected == save_index ? 3 : 5);
 		put(button_row, cancel_x, cancel_label, static_cast<int>(cancel_label.size()),
 		    selected == cancel_index ? active_attr : A_NORMAL,
-		    selected == cancel_index ? 3 : 1);
+		    selected == cancel_index ? 3 : 5);
 
 		const std::string hint1 =
 			"PgUp/PgDn: tabs | Tab: fields | Enter: save | Esc: cancel";
@@ -803,12 +860,12 @@ bool Tui::configScreen(Config &config) {
 			multiline_active = active_field.kind == FieldKind::Multiline;
 		}
 		int hint_row = button_row + 1;
-		put(hint_row, px + 2, hint1, panel_w - 4, A_DIM, 1);
+		put(hint_row, px + 2, hint1, panel_w - 4, A_DIM, 4);
 		if (!error.empty()) {
 			put(hint_row + 1, px + 2, error, panel_w - 4, A_BOLD, 2);
 		} else {
 			put(hint_row + 1, px + 2,
-			    multiline_active ? hint_multiline : hint2, panel_w - 4, A_DIM, 1);
+			    multiline_active ? hint_multiline : hint2, panel_w - 4, A_DIM, 4);
 		}
 
 		if (selected < visible_count && cursor_y >= 0 && cursor_y < height) {

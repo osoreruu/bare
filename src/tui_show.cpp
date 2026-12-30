@@ -217,7 +217,7 @@ TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fr
 			std::string label = control.name.empty() ? "Value: " : control.name + ": ";
 			bool cancelled = false;
 			bool mask = control.type == ControlType::Password;
-			std::string value = tuiPromptInput(label, control.value, &cancelled, mask);
+			std::string value = tuiPromptInput(label, control.value, &cancelled, mask, has_colors_);
 			if (cancelled) {
 				return false;
 			}
@@ -383,7 +383,7 @@ TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fr
 		}
 		if (ch == L'o') {
 			if (configScreen(config)) {
-				applyTheme(config.theme);
+				applyTheme(config);
 				refreshLayout();
 				history.setEnabled(config.save_history);
 				if (!history.setLimit(static_cast<size_t>(config.history_limit))) {
@@ -396,7 +396,7 @@ TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fr
 			continue;
 		}
 		if (ch == L'g') {
-			std::string target = tuiPromptInput("Go to URL: ", {});
+			std::string target = tuiPromptInput("Go to URL: ", {}, nullptr, false, has_colors_);
 			if (!target.empty()) {
 				return makeAction(TuiActionType::Open, target, true);
 			}
@@ -422,7 +422,7 @@ TuiAction Tui::show(Document &doc, const std::string &url, const std::string &fr
 				}
 				suggestion += suggested_filename(target);
 			}
-			std::string filename = tuiPromptInput("Download to: ", suggestion);
+			std::string filename = tuiPromptInput("Download to: ", suggestion, nullptr, false, has_colors_);
 			if (!filename.empty()) {
 				return makeAction(TuiActionType::Download, target, is_address, filename);
 			}

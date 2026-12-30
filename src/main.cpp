@@ -127,7 +127,7 @@ static int run(int argc, char **argv) {
 	}
 
 	Tui tui;
-	tui.applyTheme(config.theme);
+	tui.applyTheme(config);
 	if (input.empty()) {
 		input = tui.startScreen(config.homepage);
 		if (input.empty()) {
@@ -187,7 +187,7 @@ static int run(int argc, char **argv) {
 				? "Password: "
 				: (prompt.empty() ? "Input: " : prompt + ": ");
 			bool cancelled = false;
-			std::string value = tuiPromptInput(label, "", &cancelled, page.input_sensitive);
+			std::string value = tuiPromptInput(label, "", &cancelled, page.input_sensitive, tui.colorsEnabled());
 			if (cancelled) {
 				page.ok = false;
 				page.input_required = false;

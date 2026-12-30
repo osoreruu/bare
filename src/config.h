@@ -22,6 +22,15 @@ struct Config {
 	std::string tor_manual_bridges;
 	ProtocolSettings protocols;
 	std::string theme = "default";
+	std::string link_color;
+	std::string fragment_color;
+	std::string control_color;
+	std::string accent_color;
+	std::string selection_fg;
+	std::string selection_bg;
+	std::string status_fg;
+	std::string status_bg;
+	bool show_logo = true;
 	bool underline_links = true;
 	bool status_hints = true;
 	int tab_width = 4;
@@ -32,3 +41,4 @@ struct Config {
 };
 
 bool valid_theme(const std::string &theme);
+bool valid_color(const std::string &color);
