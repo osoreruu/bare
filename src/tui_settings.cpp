@@ -234,10 +234,10 @@ bool Tui::configScreen(Config &config) {
 		"default", "monochrome", "green", "amber", "ocean"
 	};
 	static const std::vector<std::string> bridgeKeys = {
-		"auto", "manual"
+		"off", "auto", "manual"
 	};
 	static const std::vector<std::string> bridgeLabels = {
-		"auto (fetch obfs4)", "manual (custom obfs4)"
+		"off (direct Tor)", "auto (fetch obfs4)", "manual (custom obfs4)"
 	};
 
 	std::string homepage = config.homepage;
@@ -331,7 +331,7 @@ bool Tui::configScreen(Config &config) {
 	fields.push_back(toggleField("Enable Tor", TabTor, &tor_enabled));
 	fields.push_back(textField("Tor proxy host", FieldKind::Text, TabTor, &tor_proxy_host));
 	fields.push_back(textField("Tor proxy port", FieldKind::Integer, TabTor, &tor_proxy_port));
-	fields.push_back(choiceField("Bridge mode", TabTor, &bridgeKeys, &bridgeLabels,
+	fields.push_back(choiceField("obfs4 bridges", TabTor, &bridgeKeys, &bridgeLabels,
 	                             &bridge_index));
 	fields.push_back(textField("Manual bridges", FieldKind::Multiline, TabTor,
 	                           &tor_manual_bridges));

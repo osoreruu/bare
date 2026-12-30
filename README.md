@@ -38,9 +38,9 @@ TUI and as a plain pipeline-friendly text browser and extractor.
   `tor://` / `.onion` through Tor
 - **Tor and obfs4 support**: `.onion` and `tor://` URLs require Tor; when Tor is
   enabled all HTTP(S) loads and downloads are routed through `socks5h://`. `bare`
-  can manage a local `tor` process, fetch obfs4 bridges automatically from Tor
-  Project Moat (cached locally), or accept a multi-line list of manual
-  `Bridge obfs4 ...` lines using `obfs4proxy`
+  can manage a local `tor` process, turn obfs4 bridges off, fetch them
+  automatically from Tor Project Moat (cached locally), or accept a multi-line
+  list of manual `Bridge obfs4 ...` lines using `obfs4proxy`
 - **Protocol-aware rendering**: HTML through Lexbor, gemtext and Spartan text
   with clickable links, Gopher menus, FTP/file/SMB directory listings, plain
   text, and binary-content placeholders
@@ -249,10 +249,10 @@ Tor sub-settings are hidden while `Enable Tor` is off. In the Tor tab, toggling 
 - **Enable Tor** — route HTTP(S) traffic and allow `.onion`/`tor://` URLs through the Tor SOCKS proxy (`tor_enabled`, default off)
 - **Tor proxy host** — SOCKS proxy host (`tor_proxy_host`, default `127.0.0.1`; wildcard `0.0.0.0`/`::` is rejected)
 - **Tor proxy port** — SOCKS proxy port, 1–65535 (`tor_proxy_port`, default `9050`)
-- **Bridge mode** — `auto (fetch obfs4)` fetches bridges from Tor Project Moat (`https://bridges.torproject.org/moat/circumvention/request`) and caches them in `$XDG_CONFIG_HOME/bare/tor/auto-bridges`; `manual (custom obfs4)` uses the lines entered below (`tor_bridge_mode`, default `auto`)
+- **obfs4 bridges** — `off (direct Tor)` connects directly without bridges and does not require `obfs4proxy`; `auto (fetch obfs4)` fetches bridges from Tor Project Moat (`https://bridges.torproject.org/moat/circumvention/request`) and caches them in `$XDG_CONFIG_HOME/bare/tor/auto-bridges`; `manual (custom obfs4)` uses the lines entered below (`tor_bridge_mode`, default `auto`)
 - **Manual bridges** — visible only in `manual` mode; multi-line field for one or more `obfs4 <host:port> <40-hex fingerprint> cert=...` lines (the `Bridge ` prefix is optional; blank/`#` lines are ignored). Values are normalized and validated on save (`tor_manual_bridges`). Press `Enter` for a new line, `Ctrl-S` to save, and `Ctrl-U` to clear.
 
-When `Enable Tor` is on and the configured proxy host is local, `bare` starts `tor -f $XDG_CONFIG_HOME/bare/tor/torrc` on demand (using `obfs4proxy` in `auto`/`manual` bridge modes), reuses an already listening SOCKS port, restarts when Tor settings change, and stops the managed process when Tor is disabled or the browser exits. The generated `torrc`, Tor data directory, log, and auto-bridge cache live under `$XDG_CONFIG_HOME/bare/tor/`. Missing `tor` or `obfs4proxy` binaries produce an install hint based on `/etc/os-release`. If auto bridge discovery fails (for example while offline), configure manual bridges or place cached bridge lines in `$XDG_CONFIG_HOME/bare/tor/auto-bridges`. Readiness is determined by the SOCKS listener opening; Tor may still be bootstrapping at that point, so the first page load can fail until a circuit is established.
+When `Enable Tor` is on and the configured proxy host is local, `bare` starts `tor -f $XDG_CONFIG_HOME/bare/tor/torrc` on demand (using `obfs4proxy` only in `auto`/`manual` bridge modes; `off` generates `UseBridges 0`), reuses an already listening SOCKS port, restarts when Tor settings change, and stops the managed process when Tor is disabled or the browser exits. The generated `torrc`, Tor data directory, log, and auto-bridge cache live under `$XDG_CONFIG_HOME/bare/tor/`. Missing `tor` or `obfs4proxy` binaries produce an install hint based on `/etc/os-release`. If auto bridge discovery fails (for example while offline), configure manual bridges or place cached bridge lines in `$XDG_CONFIG_HOME/bare/tor/auto-bridges`. Readiness is determined by the SOCKS listener opening; Tor may still be bootstrapping at that point, so the first page load can fail until a circuit is established.
 
 **Protocols**
 

@@ -723,7 +723,9 @@ TorStatus TorManager::ensureRunning(const Config &config) {
 
 	std::string bridges;
 	std::string bridge_error;
-	if (config.tor_bridge_mode == "manual") {
+	if (config.tor_bridge_mode == "off") {
+		// Direct Tor connection without obfs4 bridges or obfs4proxy.
+	} else if (config.tor_bridge_mode == "manual") {
 		bridges = normalize_bridge_lines(config.tor_manual_bridges, bridge_error);
 		if (!bridge_error.empty()) {
 			status.error = "Tor manual bridges: " + bridge_error;

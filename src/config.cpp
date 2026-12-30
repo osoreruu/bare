@@ -124,7 +124,7 @@ Config::Config() {
 		defaults += "# Tor SOCKS proxy host and port\n";
 		defaults += "tor_proxy_host=127.0.0.1\n";
 		defaults += "tor_proxy_port=9050\n";
-		defaults += "# Tor bridge mode: auto or manual\n";
+		defaults += "# Tor obfs4 bridges: off, auto, or manual\n";
 		defaults += "tor_bridge_mode=auto\n";
 		defaults += "# custom obfs4 bridges (one per line)\n";
 		defaults += "tor_manual_bridges=\n";
@@ -216,7 +216,7 @@ Config::Config() {
 		} else if (key == "tor_proxy_port") {
 			parseBoundedInt(value, 1, 65535, tor_proxy_port);
 		} else if (key == "tor_bridge_mode") {
-			if (value == "auto" || value == "manual") {
+			if (value == "off" || value == "auto" || value == "manual") {
 				tor_bridge_mode = value;
 			}
 		} else if (key == "tor_manual_bridges") {

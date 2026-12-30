@@ -2348,6 +2348,40 @@ void testTorRouting() {
 			} else {
 				::unsetenv("PATH");
 			}
+
+			// off mode must skip obfs4proxy lookup and generate direct Tor config.
+			std::string fake_bin = base + "/fake-bin";
+			std::filesystem::create_directories(fake_bin);
+			std::string fake_tor = fake_bin + "/tor";
+			std::string fake_args = base + "/fake-tor-args";
+			{
+				std::ofstream out(fake_tor);
+				out << "#!/bin/sh\n"
+				    << "printf '%s\\n' \"$@\" > '" << fake_args << "'\n"
+				    << "exit 1\n";
+			}
+			assert(::chmod(fake_tor.c_str(), 0755) == 0);
+			::setenv("PATH", fake_bin.c_str(), 1);
+			Config off_config;
+			off_config.tor_enabled = true;
+			off_config.tor_proxy_host = "127.0.0.1";
+			off_config.tor_proxy_port = closed_port;
+			off_config.tor_bridge_mode = "off";
+			TorManager off_manager;
+			TorStatus off_status = off_manager.ensureRunning(off_config);
+			assert(!off_status.ok);
+			assert(off_status.error.find("Tor exited during startup") != std::string::npos);
+			assert(off_status.error.find("obfs4proxy") == std::string::npos);
+			std::string off_torrc_path = xdg_config + "/bare/tor/torrc";
+			std::string off_torrc = readAll(off_torrc_path);
+			assert(off_torrc.find("UseBridges 0\n") != std::string::npos);
+			assert(off_torrc.find("ClientTransportPlugin") == std::string::npos);
+			assert(readAll(fake_args).find(off_torrc_path) != std::string::npos);
+			if (had_path) {
+				::setenv("PATH", saved_path.c_str(), 1);
+			} else {
+				::unsetenv("PATH");
+			}
 		}
 		if (had_xdg_config) {
 			::setenv("XDG_CONFIG_HOME", saved_xdg_config.c_str(), 1);
@@ -2524,6 +2558,13 @@ void testPersistence() {
 		}
 		Config wildcard_host_config;
 		assert(wildcard_host_config.tor_proxy_host == "127.0.0.1");
+
+		{
+			std::ofstream out(cfg_path);
+			out << "tor_bridge_mode=off\n";
+		}
+		Config off_bridge_config;
+		assert(off_bridge_config.tor_bridge_mode == "off");
 
 		assert(valid_theme("default"));
 		assert(valid_theme("mono"));
