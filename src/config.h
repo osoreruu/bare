@@ -6,7 +6,7 @@ struct Config {
 	std::string path;
 	std::string homepage;
 	std::string download_dir;
-	std::string user_agent = "BareBrowser/0.2 (contact@example.com)";
+	std::string user_agent = "BareBrowser/0.3 (contact@example.com)";
 	int history_limit = 500;
 	bool save_history = true;
 	std::string http_version = "auto";

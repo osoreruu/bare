@@ -123,7 +123,7 @@ Config::Config() {
 		defaults += "# default directory for downloads (empty = current directory)\n";
 		defaults += "download_dir=\n";
 		defaults += "# User-Agent header sent with HTTP requests\n";
-		defaults += "user_agent=BareBrowser/0.2 (contact@example.com)\n";
+		defaults += "user_agent=BareBrowser/0.3 (contact@example.com)\n";
 		defaults += "# HTTP version: auto, 0.9, 1.0, 1.1, 2, 3 (HTTP/3 uses UDP/QUIC)\n";
 		defaults += "http_version=auto\n";
 		defaults += "# connect and transfer timeouts in seconds\n";

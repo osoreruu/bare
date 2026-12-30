@@ -25,7 +25,7 @@ struct WriteContext {
 constexpr long default_connect_timeout_seconds = 10;
 constexpr long default_low_speed_time_seconds = 30;
 constexpr long default_max_redirects = 5;
-constexpr const char *default_user_agent = "BareBrowser/0.2 (contact@example.com)";
+constexpr const char *default_user_agent = "BareBrowser/0.3 (contact@example.com)";
 
 int hexValue(char c) {
 	if (c >= '0' && c <= '9') return c - '0';

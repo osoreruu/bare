@@ -2571,7 +2571,7 @@ void testPersistence() {
 			    << "page_width=1001\n";
 		}
 		Config invalid_config;
-		assert(invalid_config.user_agent == "BareBrowser/0.2 (contact@example.com)");
+		assert(invalid_config.user_agent == "BareBrowser/0.3 (contact@example.com)");
 		assert(invalid_config.connect_timeout == 10);
 		assert(invalid_config.transfer_timeout == 30);
 		assert(invalid_config.max_response_mb == 32);

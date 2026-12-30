@@ -416,7 +416,7 @@ std::string moat_post(const char *url, const std::string &body, std::string &err
 	curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
 	curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
 	curl_easy_setopt(curl, CURLOPT_USERAGENT,
-	                 "BareBrowser/0.2 (contact@example.com)");
+	                 "BareBrowser/0.3 (contact@example.com)");
 	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
 	curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 3L);
 	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 5L);

@@ -55,7 +55,7 @@ public:
 private:
 	CURL *curl_ = nullptr;
 	std::string version_ = "auto";
-	std::string user_agent_ = "BareBrowser/0.2 (contact@example.com)";
+	std::string user_agent_ = "BareBrowser/0.3 (contact@example.com)";
 	long max_redirects_ = 5;
 	long connect_timeout_seconds_ = 10;
 	long transfer_timeout_seconds_ = 30;
