@@ -18,6 +18,7 @@
 #include <poll.h>
 #include <sstream>
 #include <string>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -220,6 +221,30 @@ bool proxy_port_open(const std::string &host, int port) {
 	}
 	::freeaddrinfo(addresses);
 	return open;
+}
+
+std::streamoff log_size(const std::string &path) {
+	std::error_code ec;
+	auto size = std::filesystem::file_size(path, ec);
+	return ec ? 0 : static_cast<std::streamoff>(size);
+}
+
+bool log_contains_since(const std::string &path, std::streamoff offset,
+                        const std::string &needle) {
+	std::ifstream input(path, std::ios::binary);
+	if (!input) {
+		return false;
+	}
+	input.seekg(0, std::ios::end);
+	std::streamoff end = input.tellg();
+	if (end <= offset) {
+		return false;
+	}
+	std::streamoff start = std::max(offset, end - 262144);
+	input.seekg(start, std::ios::beg);
+	std::string data((std::istreambuf_iterator<char>(input)),
+	                 std::istreambuf_iterator<char>());
+	return data.find(needle) != std::string::npos;
 }
 
 std::string log_tail(const std::string &path, size_t limit = 700) {
@@ -775,6 +800,7 @@ TorStatus TorManager::ensureRunning(const Config &config) {
 		status.error = "failed to write Tor configuration: " + write_error;
 		return status;
 	}
+	std::streamoff log_offset = log_size(log_path);
 
 	pid_t child = ::fork();
 	if (child < 0) {
@@ -783,6 +809,12 @@ TorStatus TorManager::ensureRunning(const Config &config) {
 	}
 	if (child == 0) {
 		(void)::setsid();
+#ifdef __linux__
+		(void)::prctl(PR_SET_PDEATHSIG, SIGTERM);
+		if (::getppid() == 1) {
+			::_exit(1);
+		}
+#endif
 		int devnull = ::open("/dev/null", O_RDONLY);
 		if (devnull >= 0) {
 			(void)::dup2(devnull, STDIN_FILENO);
@@ -806,7 +838,8 @@ TorStatus TorManager::ensureRunning(const Config &config) {
 	active_signature_ = signature;
 	active_log_path_ = log_path;
 
-	auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+	auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+	bool listener_open = false;
 	while (std::chrono::steady_clock::now() < deadline) {
 		int child_status = 0;
 		pid_t check = ::waitpid(child, &child_status, WNOHANG);
@@ -820,19 +853,28 @@ TorStatus TorManager::ensureRunning(const Config &config) {
 			}
 			return status;
 		}
-		if (proxy_port_open(proxy_host, config.tor_proxy_port)) {
+		if (!listener_open &&
+		    proxy_port_open(proxy_host, config.tor_proxy_port)) {
+			listener_open = true;
+		}
+		if (listener_open &&
+		    log_contains_since(log_path, log_offset, "Bootstrapped 100%")) {
 			status.ok = true;
 			status.started = true;
 			status.torrc_path = torrc_path;
 			status.log_path = log_path;
 			return status;
 		}
-		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
 	}
 	stop();
 	std::string tail = log_tail(log_path);
-	status.error = "Tor did not open SOCKS proxy " + proxy_host + ":" +
-		std::to_string(config.tor_proxy_port) + " within 12 seconds";
+	if (!listener_open) {
+		status.error = "Tor did not open SOCKS proxy " + proxy_host + ":" +
+			std::to_string(config.tor_proxy_port) + " within 60 seconds";
+	} else {
+		status.error = "Tor did not finish bootstrapping within 60 seconds";
+	}
 	if (!tail.empty()) {
 		status.error += ": " + tail;
 	}

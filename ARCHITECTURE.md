@@ -59,7 +59,10 @@ non-interactive pipeline output.
   private-address opt-in. `TorManager` permits spawning local `tor` only for
   local listener hosts, rejects wildcard hosts (`0.0.0.0`/`::`) in config/UI
   and generation so the SOCKS listener is not exposed, and reuses an existing
-  TCP listener without taking ownership or killing it. Generated `torrc` uses
+  TCP listener without taking ownership or killing it. After spawning, it waits
+  for the SOCKS listener and a new `Bootstrapped 100%` log line (60 s limit,
+  ignoring older log content) before returning; readiness failures report the
+  Tor log tail. Generated `torrc` uses
   `ClientOnly 1`, `SocksPort`, `DataDirectory`, `Log`, and either
   `UseBridges 0` (bridge mode `off`) or `ClientTransportPlugin obfs4 exec` +
   validated `Bridge obfs4` lines (mode `auto`/`manual`); mode `off` never looks
@@ -69,9 +72,11 @@ non-interactive pipeline output.
   redirect restriction to HTTPS, timeouts, and a 1 MiB body cap; fetched lines
   are cached atomically in `$XDG_CONFIG_HOME/bare/tor/auto-bridges`. The child
   is spawned with `fork`/`execl` (no shell) and stopped on disable, config
-  change, or `TorManager` destruction. Readiness waits for the SOCKS listener
-  socket to open rather than full Tor bootstrap, so the first request may still
-  fail while Tor connects.
+  change, or `TorManager` destruction. On Linux the child also sets
+  `PR_SET_PDEATHSIG` to `SIGTERM` so an unexpected parent exit does not leave an
+  orphan `tor` behind. Readiness waits for both the SOCKS listener and a fresh
+  `Bootstrapped 100%` log line, so normal managed startup does not issue the
+  first request before Tor can build circuits.
 - **Charset handling**: `document_from_response` decodes non-UTF-8 response
   bodies through `decode_response_body`. Detection order is the charset in the
   `Content-Type`, a BOM, an HTML/XML meta charset, UTF-8 validation, then
@@ -144,8 +149,9 @@ non-interactive pipeline output.
   temp files are removed on any failure and renamed only on success.
 - **Tor child process**: `TorManager` owns only the child it spawned (`pid_`);
   `stop()` sends `SIGTERM`, waits up to 3 seconds, then sends `SIGKILL` and
-  reaps it. The child calls `setsid()` and redirects stdin/stdout/stderr to
-  `/dev/null` and the Tor log before `execl`. An externally running Tor/SOCKS
+  reaps it. The child calls `setsid()`, sets `PR_SET_PDEATHSIG` on Linux, and redirects
+  stdin/stdout/stderr to `/dev/null` and the Tor log before `execl`. An
+  externally running Tor/SOCKS
   listener that is merely reused is never signaled. `TorManager` is stack
   owned in `main` and its destructor stops a managed child before exit.
 - **TUI**: the `Tui` object owns the ncurses lifecycle (`initscr` -> `endwin`)

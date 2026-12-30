@@ -39,7 +39,8 @@ public:
 	TorManager &operator=(const TorManager &) = delete;
 
 	// Reuses an already listening SOCKS proxy or starts a local tor process
-	// with a generated torrc (including obfs4 bridges when configured).
+	// with a generated torrc (including obfs4 bridges when configured) and waits
+	// for its SOCKS listener plus "Bootstrapped 100%" before returning.
 	TorStatus ensureRunning(const Config &config);
 	void stop();
 	bool running() const;
