@@ -1,6 +1,7 @@
 #include "tor.h"
 #include "config.h"
 #include "file_io.h"
+#include "resource.h"
 #include <algorithm>
 #include <arpa/inet.h>
 #include <cctype>
@@ -200,6 +201,7 @@ int connect_tcp(const std::string &host, int port, int timeout_ms) {
 		if (fd < 0) {
 			continue;
 		}
+		FdGuard fd_guard(fd);
 		int flags = ::fcntl(fd, F_GETFL, 0);
 		if (flags >= 0) {
 			(void)::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
@@ -221,8 +223,7 @@ int connect_tcp(const std::string &host, int port, int timeout_ms) {
 		}
 		if (open) {
 			connected_fd = fd;
-		} else {
-			::close(fd);
+			fd_guard.release();
 		}
 	}
 	::freeaddrinfo(addresses);
@@ -234,7 +235,7 @@ bool proxy_port_open(const std::string &host, int port) {
 	if (fd < 0) {
 		return false;
 	}
-	::close(fd);
+	FdGuard fd_guard(fd);
 	return true;
 }
 
@@ -243,6 +244,7 @@ bool socks5_proxy_ready(const std::string &host, int port) {
 	if (fd < 0) {
 		return false;
 	}
+	FdGuard fd_guard(fd);
 	int flags = ::fcntl(fd, F_GETFL, 0);
 	if (flags >= 0) {
 		(void)::fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
@@ -258,7 +260,6 @@ bool socks5_proxy_ready(const std::string &host, int port) {
 			ok = reply[0] == 5 && reply[1] == 0;
 		}
 	}
-	::close(fd);
 	return ok;
 }
 

@@ -1,6 +1,7 @@
 #include "native.h"
 #include "content.h"
 #include "http.h"
+#include "resource.h"
 #include "url.h"
 #include <algorithm>
 #include <arpa/inet.h>
@@ -283,6 +284,7 @@ bool connectHost(const std::string &host, const std::string &port,
 			last_error = errno;
 			continue;
 		}
+		FdGuard candidate_guard(candidate);
 		(void)::fcntl(candidate, F_SETFD, FD_CLOEXEC);
 		int flags = ::fcntl(candidate, F_GETFL, 0);
 		if (flags >= 0) {
@@ -292,13 +294,11 @@ bool connectHost(const std::string &host, const std::string &port,
 		int result = ::connect(candidate, entry->ai_addr, entry->ai_addrlen);
 		if (result < 0 && errno != EINPROGRESS && errno != EINTR) {
 			last_error = errno;
-			::close(candidate);
 			continue;
 		}
 		if (result < 0) {
 			if (!waitForFd(candidate, POLLOUT, deadline)) {
 				last_error = ETIMEDOUT;
-				::close(candidate);
 				continue;
 			}
 			int socket_error = 0;
@@ -309,12 +309,12 @@ bool connectHost(const std::string &host, const std::string &port,
 			}
 			if (socket_error != 0) {
 				last_error = socket_error;
-				::close(candidate);
 				continue;
 			}
 		}
 		::freeaddrinfo(addresses);
 		fd = candidate;
+		candidate_guard.release();
 		return true;
 	}
 	::freeaddrinfo(addresses);
@@ -1142,16 +1142,16 @@ void fetchFile(const std::string &current, const ParsedUrl &parsed,
 		result.error = std::string("cannot open file: ") + std::strerror(errno);
 		return;
 	}
+	FdGuard fd_guard(fd);
 	char buffer[16384];
 	size_t total = 0;
 	while (true) {
-		ssize_t count = ::read(fd, buffer, sizeof(buffer));
+		ssize_t count = ::read(fd_guard.get(), buffer, sizeof(buffer));
 		if (count < 0) {
 			if (errno == EINTR) {
 				continue;
 			}
 			result.error = std::string("cannot read file: ") + std::strerror(errno);
-			::close(fd);
 			return;
 		}
 		if (count == 0) {
@@ -1159,11 +1159,9 @@ void fetchFile(const std::string &current, const ParsedUrl &parsed,
 		}
 		if (!emitBytes(buffer, static_cast<size_t>(count), options.max_response_bytes,
 		               total, sink, result)) {
-			::close(fd);
 			return;
 		}
 	}
-	::close(fd);
 	result.ok = true;
 }
 

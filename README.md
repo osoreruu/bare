@@ -317,6 +317,7 @@ src/
 ├── content.cpp           response MIME handling and protocol-to-HTML formatting
 ├── forms.cpp             form encoding and submission bodies
 ├── file_io.cpp           atomic temp-file writer for state files
+├── resource.h           RAII guards for fd, temp-path, and stdio ownership
 ├── url.cpp               URL normalization, resolution, and percent encoding
 ├── download.cpp          curl/native streaming downloads and atomic file writes
 ├── config.cpp            persisted configuration and option parsing

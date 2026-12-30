@@ -1,4 +1,5 @@
 #include "file_io.h"
+#include "resource.h"
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
@@ -7,7 +8,6 @@
 #include <filesystem>
 #include <limits>
 #include <string>
-#include <unistd.h>
 #include <vector>
 
 bool write_file_atomic(const std::string &path, const std::string &content,
@@ -36,39 +36,37 @@ bool write_file_atomic(const std::string &path, const std::string &content,
 		return fail(std::strerror(errno));
 	}
 	std::string temporary(buffer.data());
+	TempPathGuard temp_guard(temporary);
+	FdGuard fd_guard(fd);
 
 	size_t offset = 0;
 	while (offset < content.size()) {
 		size_t remaining = content.size() - offset;
 		size_t chunk = std::min(remaining,
 		                        static_cast<size_t>(std::numeric_limits<ssize_t>::max()));
-		ssize_t written = ::write(fd, content.data() + offset, chunk);
+		ssize_t written = ::write(fd_guard.get(), content.data() + offset, chunk);
 		if (written < 0) {
 			if (errno == EINTR) {
 				continue;
 			}
 			std::string message = std::strerror(errno);
-			::close(fd);
-			::unlink(temporary.c_str());
 			return fail(message);
 		}
 		if (written == 0) {
-			::close(fd);
-			::unlink(temporary.c_str());
 			return fail("short write");
 		}
 		offset += static_cast<size_t>(written);
 	}
 
-	if (::close(fd) != 0) {
+	int close_status = fd_guard.close();
+	if (close_status != 0) {
 		std::string message = std::strerror(errno);
-		::unlink(temporary.c_str());
 		return fail(message);
 	}
-	if (std::rename(temporary.c_str(), path.c_str()) != 0) {
+	if (std::rename(temp_guard.path().c_str(), path.c_str()) != 0) {
 		std::string message = std::strerror(errno);
-		::unlink(temporary.c_str());
 		return fail(message);
 	}
+	temp_guard.release();
 	return true;
 }

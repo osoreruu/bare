@@ -1,6 +1,7 @@
 #include "download.h"
 #include "http.h"
 #include "native.h"
+#include "resource.h"
 #include "url.h"
 #include <curl/curl.h>
 #include <cctype>
@@ -185,19 +186,21 @@ DownloadResult download_url(const std::string &url, const std::string &destinati
 		return result;
 	}
 	std::string temporary(temporary_buffer.data());
+	TempPathGuard temp_guard(temporary);
+	FdGuard fd_guard(fd);
 	mode_t mask = ::umask(0);
 	::umask(mask);
-	(void)::fchmod(fd, static_cast<mode_t>(0666 & ~mask));
+	(void)::fchmod(fd_guard.get(), static_cast<mode_t>(0666 & ~mask));
 
 	WriteContext context;
-	context.file = ::fdopen(fd, "wb");
-	if (context.file == nullptr) {
+	FILE *file = ::fdopen(fd, "wb");
+	if (file == nullptr) {
 		int open_error = errno;
-		::close(fd);
-		std::remove(temporary.c_str());
 		result.error = std::strerror(open_error);
 		return result;
 	}
+	FileGuard file_guard(file);
+	context.file = file;
 
 	long connect_timeout = options.connect_timeout_seconds > 0
 		? options.connect_timeout_seconds
@@ -242,25 +245,24 @@ DownloadResult download_url(const std::string &url, const std::string &destinati
 				}
 				return true;
 			});
-		if (std::fclose(context.file) != 0) {
+		int close_status = file_guard.close();
+		if (close_status != 0) {
 			context.failed = true;
 		}
 		if (!native.ok) {
-			std::remove(temporary.c_str());
 			result.error = native.error.empty() ? "download failed" : native.error;
 			return result;
 		}
 		if (write_failed || context.failed) {
-			std::remove(temporary.c_str());
 			result.error = "write error";
 			return result;
 		}
-		std::filesystem::rename(temporary, target, fs_error);
+		std::filesystem::rename(temp_guard.path(), target, fs_error);
 		if (fs_error) {
-			std::remove(temporary.c_str());
 			result.error = fs_error.message();
 			return result;
 		}
+		temp_guard.release();
 		result.ok = true;
 		result.path = target.string();
 		return result;
@@ -268,8 +270,6 @@ DownloadResult download_url(const std::string &url, const std::string &destinati
 
 	CURL *curl = curl_easy_init();
 	if (curl == nullptr) {
-		std::fclose(context.file);
-		std::remove(temporary.c_str());
 		result.error = "failed to initialize curl";
 		return result;
 	}
@@ -319,42 +319,37 @@ DownloadResult download_url(const std::string &url, const std::string &destinati
 	CURLcode code = curl_easy_perform(curl);
 	long response_code = 0;
 	curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response_code);
-	int close_status = std::fclose(context.file);
+	int close_status = file_guard.close();
 	if (close_status != 0) {
 		context.failed = true;
 	}
 	curl_easy_cleanup(curl);
 
 	if (guard.blocked) {
-		std::remove(temporary.c_str());
 		result.error = "blocked non-public address";
 		return result;
 	}
 	if (context.failed) {
-		std::remove(temporary.c_str());
 		result.error = "write error";
 		return result;
 	}
 	if (code != CURLE_OK) {
-		std::remove(temporary.c_str());
 		result.error = response_code >= 400
 			? "HTTP " + std::to_string(response_code)
 			: curl_easy_strerror(code);
 		return result;
 	}
 	if (response_code != 0 && (response_code < 200 || response_code >= 300)) {
-		std::remove(temporary.c_str());
 		result.error = "HTTP " + std::to_string(response_code);
 		return result;
 	}
 
-	std::filesystem::rename(temporary, target, fs_error);
+	std::filesystem::rename(temp_guard.path(), target, fs_error);
 	if (fs_error) {
-		std::remove(temporary.c_str());
 		result.error = fs_error.message();
 		return result;
 	}
-
+	temp_guard.release();
 	result.ok = true;
 	result.path = target.string();
 	return result;
